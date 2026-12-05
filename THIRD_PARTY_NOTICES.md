@@ -1,6 +1,6 @@
 # License and third-party notices
 
-PVEView itself is licensed under LGPL-3.0-or-later. The full license text is in `LICENSE`.
+PVEView's original source code is licensed under LGPL-2.1-or-later. The license text is in `LICENSE`. The combined distribution uses LGPL version 3 to accommodate the embedded spice-html5 client. Its LGPL and GPL version 3 license texts are included below in the referenced source directories.
 
 ## spice-html5
 

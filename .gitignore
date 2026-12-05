@@ -11,3 +11,9 @@ DerivedData/
 notary-credentials*
 *.p12
 *.mobileprovision
+*.vv
+*.pem
+*.key
+.env
+.env.*
+__pycache__/

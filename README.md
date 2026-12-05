@@ -2,7 +2,7 @@
 
 PVEView is a native macOS SPICE client for Proxmox VE. It opens Proxmox `.vv` connection files directly, with an embedded SPICE client and a local WebSocket-to-PVE TLS bridge. No Homebrew packages or separate `virt-viewer` installation are required.
 
-> **Status:** Community project. The release DMGs are currently ad-hoc signed and are not notarized. macOS may warn when opening them. See [Building from source](#building-from-source) to compile it yourself.
+> **Status:** Community project. DMGs built without a Developer ID are ad-hoc signed and are not notarized. macOS may warn when opening them. See [Build from source](#build-from-source) to compile it yourself.
 
 ## Features
 
@@ -22,16 +22,16 @@ Clipboard, file transfer, and dynamic guest resolution require a compatible SPIC
 
 ## Install
 
-Download the matching DMG from [GitHub Releases](https://github.com/LeslieKeys/PVEView/releases):
+When a release is available, download the matching DMG from [GitHub Releases](https://github.com/LeslieKeys/PVEView/releases):
 
 - `PVEView-<version>-macOS-arm64.dmg` for Apple silicon Macs.
 - `PVEView-<version>-macOS-x86_64.dmg` for Intel Macs.
 
-Open the DMG and drag **PVEView** onto **Applications**. Launch it once and choose **Set as default .vv application** if you want `.vv` files to open with PVEView. Then open the downloaded `.vv` from the browser's download list to launch the connection.
+Open the DMG and drag **PVEView** onto **Applications**. Launch it once and choose **设为 .vv 默认应用** (Set as default .vv application) if you want `.vv` files to open with PVEView. Then open the downloaded `.vv` from the browser's download list to launch the connection.
 
 ## Build from source
 
-Install Xcode Command Line Tools and Swift 5.9 or newer, then:
+Install Xcode Command Line Tools and Swift 6.4 or newer (required by the pinned dependencies), then:
 
 ```sh
 git clone https://github.com/LeslieKeys/PVEView.git
@@ -41,7 +41,7 @@ swift build
 open dist/PVEView.app
 ```
 
-Build and verify separate architecture-specific DMGs:
+Build and verify separate architecture-specific DMGs (requires Python 3 with `venv`):
 
 ```sh
 ./scripts/build-release.sh
@@ -57,7 +57,7 @@ PVEView reads connection details from the selected `.vv` file and binds its temp
 
 ## License
 
-PVEView is distributed under the GNU Lesser General Public License, version 3 or (at your option) any later version (LGPL-3.0-or-later). See [`LICENSE`](LICENSE). The embedded spice-html5 client is also LGPL-3.0-or-later. SwiftNIO and its dependencies retain their respective upstream licenses. See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and the license files in the source tree and release bundle.
+PVEView's original source code is distributed under the GNU Lesser General Public License, version 2.1 or (at your option) any later version (LGPL-2.1-or-later). See [`LICENSE`](LICENSE). The embedded spice-html5 client remains LGPL-3.0-or-later; the combined distribution uses LGPL version 3. SwiftNIO and its dependencies retain their respective upstream licenses. See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and the license files in the source tree and release bundle.
 
 ## Contributing
 

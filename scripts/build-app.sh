@@ -40,6 +40,8 @@ iconutil -c icns "$ICON_WORK_DIR/PVEView.iconset" -o "$RESOURCES_DIR/AppIcon.icn
 
 LICENSES_DIR="$RESOURCES_DIR/ThirdPartyLicenses"
 mkdir -p "$LICENSES_DIR/spice-html5"
+cp LICENSE "$RESOURCES_DIR/LICENSE"
+cp THIRD_PARTY_NOTICES.md "$RESOURCES_DIR/THIRD_PARTY_NOTICES.md"
 cp Vendor/spice-html5/COPYING Vendor/spice-html5/COPYING.LESSER "$LICENSES_DIR/spice-html5/"
 for checkout in "$SCRATCH_DIR/checkouts/"*; do
     dependency_dir="$LICENSES_DIR/${checkout##*/}"

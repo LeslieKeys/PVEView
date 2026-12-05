@@ -57,7 +57,6 @@ for arch in arm64 x86_64; do
     tiffutil -cathidpicheck "$WORK_DIR/background.png" "$WORK_DIR/background@2x.png" -out "$MOUNT_POINT/.background.tiff"
     cp "$app/Contents/Resources/AppIcon.icns" "$MOUNT_POINT/.VolumeIcon.icns"
     xcrun SetFile -a C "$MOUNT_POINT"
-    xcrun SetFile -a E "$MOUNT_POINT/PVEView.app"
     "$TOOLS_DIR/bin/python3" scripts/set-dmg-layout.py "$MOUNT_POINT"
     # bless --openfolder is only supported on Intel hosts.
     if [[ "$(uname -m)" == x86_64 ]]; then
