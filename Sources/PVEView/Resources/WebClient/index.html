@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PVEView SPICE</title>
+  <link rel="stylesheet" href="spice.css">
+  <style>
+    html, body { height: 100%; margin: 0; background: #17191d; color: #eee; font: 13px -apple-system, BlinkMacSystemFont, sans-serif; }
+    #spice-area { width: 100%; height: 100%; overflow: hidden; }
+    #spice-screen { width: 100%; height: 100%; min-height: 0; display: flex; justify-content: center; align-items: center; overflow: hidden; }
+    #spice-screen canvas { display: block; width: auto; height: auto; max-width: 100%; max-height: 100%; object-fit: contain; border: 0; outline: none; }
+    #message-div { display: none; position: fixed; z-index: 10; left: 12px; bottom: 54px; width: min(560px, calc(100vw - 24px)); height: min(260px, 34vh); overflow: auto; box-sizing: border-box; background: #17191df2; color: #eee; padding: 10px; border: 1px solid #ffffff30; border-radius: 8px; font-size: 11px; box-shadow: 0 8px 28px #0008; }
+    #message-div.open { display: block; }
+    #status { transition: opacity .2s ease; }
+    #status.ready { opacity: 0; pointer-events: none; }
+  </style>
+  <script type="module">
+    import * as SpiceHtml5 from './src/main.js';
+    let connection;
+    let resizeObserver;
+    let connectionMonitor;
+    const statusElement = document.getElementById('status');
+    const setStatus = (text, ready = false) => {
+      statusElement.textContent = text;
+      statusElement.classList.toggle('ready', ready);
+    };
+    window.setBridgeStatus = status => {
+      setStatus(status);
+    };
+    window.configureSpice = ([uri, password]) => {
+      if (!uri || !password || connection) return;
+      setStatus('正在连接…');
+      try {
+        connection = new SpiceHtml5.SpiceMainConn({
+          uri,
+          password,
+          screen_id: 'spice-screen',
+          message_id: 'message-div',
+          ondisplayready: sc => requestAnimationFrame(() => {
+            const canvas = document.querySelector('#spice-screen canvas');
+            if (canvas) {
+              canvas.tabIndex = 0;
+              canvas.focus();
+              canvas.addEventListener('mousedown', () => canvas.focus());
+            }
+            SpiceHtml5.resize_helper(sc);
+            setStatus(`远程显示通道已连接 (${canvas?.width ?? '?'}×${canvas?.height ?? '?'})`, true);
+            window.webkit.messageHandlers.pveviewConnected.postMessage(null);
+          }),
+          onagent: () => {
+            window.spice_connection = connection;
+            window.addEventListener('resize', SpiceHtml5.handle_resize);
+            resizeObserver = new ResizeObserver(() => SpiceHtml5.handle_resize());
+            resizeObserver.observe(document.getElementById('spice-area'));
+            SpiceHtml5.resize_helper(connection);
+            setStatus('SPICE Agent 已连接', true);
+          },
+          onerror: error => { setStatus(`SPICE 连接失败：${error}`); },
+          onsuccess: () => {
+            setStatus('SPICE 主连接已认证，正在初始化显示通道…');
+          }
+        });
+        connectionMonitor = window.setInterval(() => {
+          if (!connection) return;
+          const displayState = connection.display ? connection.display.state : '等待显示通道';
+          const canvas = document.querySelector('#spice-screen canvas');
+          if (canvas && connection.display && connection.display.state === 'ready') {
+            setStatus(`显示通道就绪 ${canvas.width}×${canvas.height}`, true);
+          } else if (connection.state === 'error') {
+            setStatus('SPICE 主连接失败；请查看下方错误信息');
+          } else if (connection.state !== 'ready') {
+            setStatus(`SPICE 握手阶段：${connection.state}`);
+          } else if (displayState === 'error') {
+            setStatus('SPICE 显示通道失败；请查看下方错误信息');
+          }
+        }, 1000);
+      } catch (error) {
+        setStatus(`连接失败：${error}`);
+      }
+    };
+    window.addEventListener('pveview-stop', () => {
+      if (connection) connection.stop();
+      if (resizeObserver) resizeObserver.disconnect();
+      if (connectionMonitor) clearInterval(connectionMonitor);
+      window.removeEventListener('resize', SpiceHtml5.handle_resize);
+    });
+    if (window.__pveviewConfig) window.configureSpice(window.__pveviewConfig);
+  </script>
+</head>
+<body>
+  <div id="status" style="position:fixed;z-index:5;top:8px;left:10px;background:#222b;padding:6px 9px;border-radius:5px">等待连接参数…</div>
+  <div id="message-div" class="spice-message" role="log" aria-label="SPICE 控制台"></div>
+  <div id="spice-area"><div id="spice-screen" class="spice-screen"></div></div>
+  <script>
+    const consolePanel = document.getElementById('message-div');
+    window.toggleSpiceConsole = () => {
+      const isOpen = consolePanel.classList.toggle('open');
+      return isOpen;
+    };
+
+  </script>
+</body>
+</html>

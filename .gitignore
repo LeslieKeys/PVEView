@@ -1,0 +1,13 @@
+.build/
+.swiftpm/
+dist/
+*.app/
+*.dmg
+*.zip
+*.xcarchive/
+*.xcuserstate
+.DS_Store
+DerivedData/
+notary-credentials*
+*.p12
+*.mobileprovision
