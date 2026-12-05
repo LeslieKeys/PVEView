@@ -61,24 +61,6 @@ func drawIcon(size: CGFloat) -> NSBitmapImageRep {
     NSColor.white.withAlphaComponent(0.24).setStroke()
     glassSheen.stroke()
 
-    let pointer = NSBezierPath()
-    pointer.move(to: NSPoint(x: 470, y: 628))
-    pointer.line(to: NSPoint(x: 470, y: 391))
-    pointer.curve(to: NSPoint(x: 638, y: 506), controlPoint1: NSPoint(x: 503, y: 395), controlPoint2: NSPoint(x: 590, y: 450))
-    pointer.curve(to: NSPoint(x: 562, y: 513), controlPoint1: NSPoint(x: 657, y: 518), controlPoint2: NSPoint(x: 596, y: 527))
-    pointer.line(to: NSPoint(x: 626, y: 614))
-    pointer.curve(to: NSPoint(x: 591, y: 638), controlPoint1: NSPoint(x: 643, y: 634), controlPoint2: NSPoint(x: 617, y: 650))
-    pointer.line(to: NSPoint(x: 532, y: 542))
-    pointer.line(to: NSPoint(x: 499, y: 625))
-    pointer.close()
-    NSGradient(colors: [
-        NSColor.white.withAlphaComponent(0.96),
-        NSColor(calibratedRed: 0.48, green: 0.91, blue: 1, alpha: 0.92)
-    ])!.draw(in: pointer, angle: 135)
-    NSColor.white.withAlphaComponent(0.9).setStroke()
-    pointer.lineWidth = 7
-    pointer.stroke()
-
     let stand = NSBezierPath()
     stand.lineWidth = 34
     stand.lineCapStyle = .round

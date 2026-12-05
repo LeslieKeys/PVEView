@@ -1,37 +1,65 @@
+<div align="center">
+
 # PVEView
 
-PVEView is a native macOS SPICE client for Proxmox VE. It opens Proxmox `.vv` connection files directly, with an embedded SPICE client and a local WebSocket-to-PVE TLS bridge. No Homebrew packages or separate `virt-viewer` installation are required.
+### A native SPICE remote desktop client for Proxmox VE
 
-> **Status:** Community project. DMGs built without a Developer ID are ad-hoc signed and are not notarized. macOS may warn when opening them. See [Build from source](#build-from-source) to compile it yourself.
+[![Platform](https://img.shields.io/badge/platform-macOS%2013%2B-black?style=flat-square&logo=apple)](https://www.apple.com/macos/)
+[![Swift](https://img.shields.io/badge/Swift-6.4%2B-orange?style=flat-square&logo=swift&logoColor=white)](https://swift.org/)
+[![License](https://img.shields.io/badge/license-LGPL--2.1%2B-blue?style=flat-square)](LICENSE)
+[![Architecture](https://img.shields.io/badge/architecture-Apple%20Silicon%20%7C%20Intel-lightgrey?style=flat-square)](#installation)
 
-## Features
+[English](README.md) · [简体中文](README_CN.md) · [Releases](https://github.com/LeslieKeys/PVEView/releases) · [Report an issue](https://github.com/LeslieKeys/PVEView/issues)
 
-- Open PVE SPICE `.vv` files from Finder, the browser download list, drag and drop, or the app's Open menu.
-- Validate the PVE SPICE TLS certificate using the CA and host identity provided in the `.vv` file.
-- Remote keyboard and mouse input, audio playback, Retina-aware display sizing, and guest resolution resize requests.
-- Text clipboard synchronization and SPICE Agent file transfer when supported by the guest.
-- Universal-source builds and separate Apple silicon (`arm64`) and Intel (`x86_64`) installer images.
+</div>
 
-Clipboard, file transfer, and dynamic guest resolution require a compatible SPICE Agent in the guest. Folder selection sends its files individually; it does not mount a shared folder, and directory structure is flattened.
+---
 
-## Requirements
+## ✨ Overview
+
+PVEView opens SPICE `.vv` connection files downloaded from Proxmox VE and connects to the remote desktop in a native macOS window. The app includes the SPICE HTML5 client and a local WebSocket-to-PVE TLS bridge, so no Homebrew packages, browser setup, or separate `virt-viewer` installation is needed.
+
+Open a `.vv` file from Finder, the browser download list, or the app. Once the remote display initializes, PVEView removes that connection file because it contains a short-lived access ticket.
+
+## 🚀 Features
+
+- **Direct `.vv` connections** — Open, drag and drop, or set PVEView as the default `.vv` handler.
+- **Native clipboard synchronization** — Share plain text in both directions between the macOS pasteboard and the guest clipboard through the SPICE Agent channel. The initial host clipboard is sent when the Agent becomes ready; later host changes and guest updates are synchronized while connected.
+- **Verified TLS connection** — Validate the PVE proxy's server certificate using the CA and host identity in the connection file.
+- **Desktop integration** — Keyboard and mouse input, audio playback, Retina-aware display, and guest resolution adjustment.
+- **Guest file transfer** — Send files to a supported guest through the SPICE Agent without mounting a shared folder.
+- **DMG installers** — Separate native Apple silicon (`arm64`) and Intel (`x86_64`) builds with a drag-to-Applications installer.
+
+Clipboard, file transfer, and dynamic resolution need a compatible SPICE Agent in the guest. Folder sends transfer the selected files individually and flatten directory structure.
+
+## 📦 Installation
+
+Download the matching disk image from [GitHub Releases](https://github.com/LeslieKeys/PVEView/releases):
+
+| Mac | Installer |
+| --- | --- |
+| Apple silicon (M1/M2/M3/M4) | `PVEView-1.0.1-macOS-arm64.dmg` |
+| Intel | `PVEView-1.0.1-macOS-x86_64.dmg` |
+
+Open the DMG and drag **PVEView** to **Applications**. Launch the app and choose **设为 .vv 默认应用** to associate connection files with PVEView. Then open a current `.vv` file from Proxmox or the browser's download list.
+
+> DMGs built without an Apple Developer ID are ad-hoc signed and not notarized. macOS may show a first-launch security warning.
+
+## ✅ Requirements
 
 - macOS 13 or later.
-- A Proxmox VE SPICE `.vv` file with a current connection ticket. PVE tickets expire quickly; download a fresh file when connecting.
-- Windows guests need current Proxmox/SPICE Guest Tools for clipboard, file transfer, and display resize support.
+- A current SPICE `.vv` connection file downloaded from Proxmox VE. Connection tickets expire; download a new file when needed.
+- A compatible SPICE Agent in the guest for clipboard synchronization, file transfer, and dynamic display resizing. Windows guests can use current Proxmox/SPICE Guest Tools.
 
-## Install
+## 🔐 Privacy and security
 
-When a release is available, download the matching DMG from [GitHub Releases](https://github.com/LeslieKeys/PVEView/releases):
+PVEView reads the credentials and TLS parameters from the `.vv` file selected by the user. Its temporary WebSocket listener binds only to the local loopback interface; upstream traffic is sent through the configured PVE proxy with TLS certificate verification. The `.vv` file is deleted after the remote display has initialized.
 
-- `PVEView-<version>-macOS-arm64.dmg` for Apple silicon Macs.
-- `PVEView-<version>-macOS-x86_64.dmg` for Intel Macs.
+Clipboard contents are exchanged between the host pasteboard and the connected guest only while the SPICE session is active. PVEView does not provide a clipboard history or upload clipboard data to a PVEView service. Avoid sharing `.vv` files, which contain short-lived connection credentials.
 
-Open the DMG and drag **PVEView** onto **Applications**. Launch it once and choose **设为 .vv 默认应用** (Set as default .vv application) if you want `.vv` files to open with PVEView. Then open the downloaded `.vv` from the browser's download list to launch the connection.
+## 🛠️ Build from source
 
-## Build from source
-
-Install Xcode Command Line Tools and Swift 6.4 or newer (required by the pinned dependencies), then:
+Install Xcode Command Line Tools and Swift 6.4 or newer, then build and launch:
 
 ```sh
 git clone https://github.com/LeslieKeys/PVEView.git
@@ -41,24 +69,21 @@ swift build
 open dist/PVEView.app
 ```
 
-Build and verify separate architecture-specific DMGs (requires Python 3 with `venv`):
+Build both architecture-specific DMGs and verify their checksums:
 
 ```sh
 ./scripts/build-release.sh
+shasum -a 256 -c dist/SHA256SUMS.txt
 ```
 
-The release script creates `dist/PVEView-1.0-macOS-arm64.dmg`, `dist/PVEView-1.0-macOS-x86_64.dmg`, and `dist/SHA256SUMS.txt`. Set `PVEVIEW_VERSION` to override the version. Builds use only versions pinned in `Package.resolved`.
+The release script creates `dist/PVEView-1.0.1-macOS-arm64.dmg`, `dist/PVEView-1.0.1-macOS-x86_64.dmg`, and `dist/SHA256SUMS.txt`. Override the release version with `PVEVIEW_VERSION=1.0.2 ./scripts/build-release.sh`. The script builds pinned Swift dependencies, and creates a local Python `venv` with `ds-store` and `mac-alias` for Finder window layout.
 
-For Developer ID signing and notarization, set `DEVELOPER_ID_APPLICATION` to a Developer ID Application signing identity. Store notarization credentials in Keychain and set `NOTARY_PROFILE` to the `notarytool` profile name. Ad-hoc signed images are produced when no Developer ID identity is configured.
+For Developer ID signing and notarization, set `DEVELOPER_ID_APPLICATION` to a Developer ID Application identity and `NOTARY_PROFILE` to a `notarytool` Keychain profile.
 
-## Security and privacy
+## 🤝 Contributing
 
-PVEView reads connection details from the selected `.vv` file and binds its temporary WebSocket bridge to the loopback interface. TLS validation uses the CA and server identity in that file. A `.vv` file contains a short-lived secret ticket: do not publish or share it. PVEView removes the opened `.vv` file after the remote display is initialized.
+Issues and pull requests are welcome. Before reporting a connection issue, include the macOS version, Mac architecture, guest operating system, and any non-sensitive error text. **Do not attach `.vv` files, connection tickets, private certificates, or screenshots containing credentials.**
 
-## License
+## 📄 License
 
-PVEView's original source code is distributed under the GNU Lesser General Public License, version 2.1 or (at your option) any later version (LGPL-2.1-or-later). See [`LICENSE`](LICENSE). The embedded spice-html5 client remains LGPL-3.0-or-later; the combined distribution uses LGPL version 3. SwiftNIO and its dependencies retain their respective upstream licenses. See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and the license files in the source tree and release bundle.
-
-## Contributing
-
-Issues and pull requests are welcome. Please do not attach `.vv` files, connection tickets, certificates containing private material, or screenshots that reveal credentials. Include macOS version, Mac architecture, guest OS, and non-sensitive diagnostic messages when reporting a connection issue.
+PVEView's original source code is licensed under [LGPL-2.1-or-later](LICENSE). The bundled spice-html5 client is licensed under LGPL-3.0-or-later; its source and license texts are included in the repository and application. See [third-party notices](THIRD_PARTY_NOTICES.md) for dependency and bundled-tool information.

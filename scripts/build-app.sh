@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 ARCH="${1:-$(uname -m)}"
 APP_DIR="${2:-$ROOT_DIR/dist/PVEView.app}"
-VERSION="${PVEVIEW_VERSION:-1.0}"
+VERSION="${PVEVIEW_VERSION:-1.0.1}"
 case "$ARCH" in
     arm64|x86_64) ;;
     *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;;
@@ -63,7 +63,7 @@ cat > "$CONTENTS_DIR/Info.plist" <<PLIST
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$VERSION</string>
-    <key>CFBundleVersion</key><string>$VERSION</string>
+    <key>CFBundleVersion</key><string>${VERSION//./}</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSLocalNetworkUsageDescription</key><string>PVEView 仅在本机回环接口接收 SPICE WebSocket 客户端连接。</string>

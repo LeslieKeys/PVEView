@@ -2,6 +2,8 @@
 
 PVEView's original source code is licensed under LGPL-2.1-or-later. The license text is in `LICENSE`. The combined distribution uses LGPL version 3 to accommodate the embedded spice-html5 client. Its LGPL and GPL version 3 license texts are included below in the referenced source directories.
 
+The build also bundles `LICENSE` and this notice document in the application bundle's `Contents/Resources/`.
+
 ## spice-html5
 
 The embedded SPICE protocol client is based on [spice-html5](https://gitlab.freedesktop.org/spice/spice-html5), distributed under LGPL-3.0-or-later. PVEView includes local changes for macOS pasteboard integration, input/display sizing, and guest operation. The upstream license texts are retained at:
@@ -23,7 +25,7 @@ The application uses SwiftNIO, SwiftNIO SSL, Swift Collections, Swift Atomics, a
 - swift-atomics: https://github.com/apple/swift-atomics
 - swift-system: https://github.com/apple/swift-system
 
-See each upstream repository for its current license and notice files. Release application bundles copy dependency `LICENSE*` and `NOTICE*` files to `Contents/Resources/ThirdPartyLicenses/`.
+See each upstream repository for its current license and notice files. Release application bundles copy dependency `LICENSE*` and `NOTICE*` files to `Contents/Resources/ThirdPartyLicenses/` when provided by the dependency checkout.
 
 ## DMG layout tooling
 

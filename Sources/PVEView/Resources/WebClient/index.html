@@ -50,6 +50,7 @@
           }),
           onagent: () => {
             window.spice_connection = connection;
+            connection.send_clipboard_grab();
             window.addEventListener('resize', SpiceHtml5.handle_resize);
             resizeObserver = new ResizeObserver(() => SpiceHtml5.handle_resize());
             resizeObserver.observe(document.getElementById('spice-area'));
