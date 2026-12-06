@@ -27,10 +27,10 @@ PVEView 可以直接打开从 Proxmox VE 下载的 SPICE `.vv` 连接文件，�
 - **原生剪贴板透明同步** —— 通过 SPICE Agent 通道双向共享 macOS 剪贴板与虚拟机剪贴板中的纯文本。Agent 就绪后会发送主机当前剪贴板；连接期间主机剪贴板变化和虚拟机剪贴板更新均会同步。
 - **TLS 证书验证** —— 使用连接文件提供的 CA 和主机身份验证 PVE 代理服务器证书。
 - **桌面集成** —— 支持键盘鼠标输入、音频播放、Retina 显示和虚拟机分辨率调整。
-- **虚拟机文件传输** —— 通过 SPICE Agent 向支持的虚拟机发送文件，无需挂载共享目录。
+- **虚拟机文件传输** —— 通过 SPICE Agent 向支持的虚拟机发送选定文件。
 - **DMG 安装包** —— 分别提供 Apple 芯片（`arm64`）和 Intel（`x86_64`）原生版本，支持拖入「应用程序」安装。
 
-剪贴板、文件传输和动态分辨率需要虚拟机安装兼容的 SPICE Agent。选择文件夹发送时，文件会逐个传输，目录结构会被展平。
+剪贴板、文件传输和动态分辨率需要虚拟机安装兼容的 SPICE Agent。单独发送选定文件属于单向 SPICE Agent 功能。
 
 ## 📦 安装
 
@@ -38,8 +38,8 @@ PVEView 可以直接打开从 Proxmox VE 下载的 SPICE `.vv` 连接文件，�
 
 | Mac 类型 | 安装包 |
 | --- | --- |
-| Apple 芯片（M1/M2/M3/M4） | `PVEView-1.0.1-macOS-arm64.dmg` |
-| Intel | `PVEView-1.0.1-macOS-x86_64.dmg` |
+| Apple 芯片（M1/M2/M3/M4） | `PVEView-1.0.2-macOS-arm64.dmg` |
+| Intel | `PVEView-1.0.2-macOS-x86_64.dmg` |
 
 打开 DMG，将 **PVEView** 拖到「应用程序」文件夹。首次启动后，在应用中选择「**设为 .vv 默认应用**」，即可关联连接文件。随后从 Proxmox 或浏览器下载列表打开最新的 `.vv` 文件。
 
@@ -76,7 +76,7 @@ open dist/PVEView.app
 shasum -a 256 -c dist/SHA256SUMS.txt
 ```
 
-打包脚本会生成 `dist/PVEView-1.0.1-macOS-arm64.dmg`、`dist/PVEView-1.0.1-macOS-x86_64.dmg` 和 `dist/SHA256SUMS.txt`。可通过 `PVEVIEW_VERSION=1.0.2 ./scripts/build-release.sh` 指定其他版本。脚本按 `Package.resolved` 构建 Swift 依赖，并创建本地 Python 虚拟环境安装 `ds-store` 与 `mac-alias`，用于设置 Finder 安装窗口布局。
+打包脚本会生成 `dist/PVEView-1.0.2-macOS-arm64.dmg`、`dist/PVEView-1.0.2-macOS-x86_64.dmg` 和 `dist/SHA256SUMS.txt`。可通过 `PVEVIEW_VERSION=1.0.3 ./scripts/build-release.sh` 指定其他版本。脚本按 `Package.resolved` 构建 Swift 依赖，并创建本地 Python 虚拟环境安装 `ds-store` 与 `mac-alias`，用于设置 Finder 安装窗口布局。
 
 如需 Developer ID 签名和公证，请设置 `DEVELOPER_ID_APPLICATION` 为 Developer ID Application 身份，并将 `NOTARY_PROFILE` 设为 `notarytool` 的钥匙串配置名称。
 

@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
-export PVEVIEW_VERSION="${PVEVIEW_VERSION:-1.0.1}"
+export PVEVIEW_VERSION="${PVEVIEW_VERSION:-1.0.2}"
 OUTPUT_DIR="$ROOT_DIR/dist"
 TOOLS_DIR="$ROOT_DIR/.build/dmg-tools"
 mkdir -p "$OUTPUT_DIR" "$ROOT_DIR/.build"

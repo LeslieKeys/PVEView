@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import WebKit
 import UniformTypeIdentifiers
+import CoreServices
 
 struct VVConnection: Identifiable {
     let id = UUID()
@@ -92,14 +93,33 @@ final class AppModel: ObservableObject {
     @Published var websocketURL = "ws://127.0.0.1:5959"
     @Published var connectionStatus = "正在连接 PVE 代理…"
     @Published var defaultAppMessage: String?
+    @Published var isDefaultVVHandler = false
     @Published var consoleToggleRequest = 0
     fileprivate var bridge: SpiceProxyBridge?
     private var lastOpenedFile: URL?
+    private var workspaceObserver: NSObjectProtocol?
+
+    init() {
+        refreshDefaultVVHandler()
+        workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.refreshDefaultVVHandler() }
+        }
+    }
+
+    deinit {
+        if let workspaceObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(workspaceObserver)
+        }
+    }
 
     func open(_ url: URL, connectImmediately: Bool = false) {
         do {
             let standardizedURL = url.standardizedFileURL
-            if lastOpenedFile == standardizedURL, (showClient || isLaunching) {
+            if lastOpenedFile == standardizedURL, (showClient || isLaunching || bridge != nil) {
                 NSApp.activate(ignoringOtherApps: true)
                 return
             }
@@ -139,6 +159,8 @@ final class AppModel: ObservableObject {
                         self?.showClient = true
                     case .failure(let error):
                         self?.isLaunching = false
+                        self?.bridge?.stop()
+                        self?.bridge = nil
                         self?.errorMessage = error.localizedDescription
                         self?.connectionStatus = error.localizedDescription
                     }
@@ -162,13 +184,28 @@ final class AppModel: ObservableObject {
                     self?.defaultAppMessage = "未能设为默认应用：\(error.localizedDescription)"
                 } else {
                     self?.defaultAppMessage = "已请求 macOS 将 PVEView 设为 .vv 默认应用。之后从 PVE 下载并在浏览器下载列表中打开连接文件即可唤醒。"
+                    self?.refreshDefaultVVHandler()
                 }
             }
         }
     }
 
+    func refreshDefaultVVHandler() {
+        guard let contentType = UTType(filenameExtension: "vv"),
+              let handler = LSCopyDefaultRoleHandlerForContentType(contentType.identifier as CFString, .all)?
+                .takeRetainedValue() as String? else {
+            isDefaultVVHandler = false
+            return
+        }
+        isDefaultVVHandler = handler == Bundle.main.bundleIdentifier
+    }
+
     func toggleConsole() {
         consoleToggleRequest += 1
+    }
+
+    func quit() {
+        NSApp.terminate(nil)
     }
 }
 
@@ -182,9 +219,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
     private var pendingURL: URL?
+    private var lastOpenURL: URL?
+    private var lastOpenDate = Date.distantPast
 
     func application(_ application: NSApplication, open urls: [URL]) {
         guard let url = urls.first(where: { $0.pathExtension.lowercased() == "vv" }) else { return }
+        openVVFile(url)
+    }
+
+    func application(_ application: NSApplication, open url: URL) {
+        guard url.pathExtension.lowercased() == "vv" else { return }
         openVVFile(url)
     }
 
@@ -195,11 +239,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        model?.bridge?.stop()
+        model?.bridge = nil
+    }
+
     private func openVVFile(_ url: URL) {
+        let standardizedURL = url.standardizedFileURL
+        if lastOpenURL == standardizedURL, Date().timeIntervalSince(lastOpenDate) < 2 {
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        lastOpenURL = standardizedURL
+        lastOpenDate = Date()
         if let model {
-            model.open(url, connectImmediately: true)
+            model.open(standardizedURL, connectImmediately: true)
         } else {
-            pendingURL = url
+            pendingURL = standardizedURL
         }
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -211,7 +271,7 @@ struct PVEViewApp: App {
     @StateObject private var model = AppModel()
 
     var body: some Scene {
-        WindowGroup {
+        Window("PVEView", id: "main") {
             Group {
                 if model.showClient, let connection = model.connection {
                     SpiceClientView(
@@ -219,11 +279,10 @@ struct PVEViewApp: App {
                         password: connection.sections["virt-viewer"]?["password"] ?? "",
                         consoleToggleRequest: model.consoleToggleRequest,
                         connectionFileURL: connection.fileURL,
+                        bridge: model.bridge,
                         status: model.connectionStatus,
                         onClose: {
-                            model.bridge?.stop()
-                            model.bridge = nil
-                            model.showClient = false
+                            model.quit()
                         }
                     )
                 } else {
@@ -232,7 +291,7 @@ struct PVEViewApp: App {
             }
                 .frame(minWidth: 480, minHeight: 440)
                 .onAppear { appDelegate.model = model }
-                .onOpenURL { model.open($0, connectImmediately: true) }
+                .onAppear { model.refreshDefaultVVHandler() }
         }
         .windowResizability(.contentSize)
         .commands {
@@ -298,10 +357,12 @@ struct ContentView: View {
             HStack(spacing: 10) {
                 Button("选择 .vv 文件…", action: chooseFile)
                     .buttonStyle(.bordered)
-                Button("设为 .vv 默认应用") {
-                    model.registerAsVVHandler()
+                if !model.isDefaultVVHandler {
+                    Button("设为 .vv 默认应用") {
+                        model.registerAsVVHandler()
+                    }
+                    .buttonStyle(.bordered)
                 }
-                .buttonStyle(.bordered)
                 if model.connection != nil {
                     Button {
                         model.launch()
@@ -393,6 +454,7 @@ struct SpiceClientView: View {
     let password: String
     let consoleToggleRequest: Int
     let connectionFileURL: URL
+    let bridge: SpiceProxyBridge?
     let status: String
     let onClose: () -> Void
 
@@ -411,6 +473,7 @@ struct SpiceClientView: View {
                 password: password,
                 consoleToggleRequest: consoleToggleRequest,
                 connectionFileURL: connectionFileURL,
+                bridge: bridge,
                 status: status
             )
         }
@@ -422,6 +485,7 @@ struct SpiceWebView: NSViewRepresentable {
     let password: String
     let consoleToggleRequest: Int
     let connectionFileURL: URL
+    let bridge: SpiceProxyBridge?
     let status: String
 
     func makeCoordinator() -> Coordinator {
@@ -430,6 +494,7 @@ struct SpiceWebView: NSViewRepresentable {
             password: password,
             consoleToggleRequest: consoleToggleRequest,
             connectionFileURL: connectionFileURL,
+            bridge: bridge,
             status: status
         )
     }
@@ -458,6 +523,7 @@ struct SpiceWebView: NSViewRepresentable {
         context.coordinator.password = password
         context.coordinator.status = status
         context.coordinator.connectionFileURL = connectionFileURL
+        context.coordinator.bridge = bridge
         if context.coordinator.consoleToggleRequest != consoleToggleRequest {
             context.coordinator.consoleToggleRequest = consoleToggleRequest
             context.coordinator.toggleConsole()
@@ -475,18 +541,22 @@ struct SpiceWebView: NSViewRepresentable {
         var password: String
         var consoleToggleRequest: Int
         var connectionFileURL: URL
+        var bridge: SpiceProxyBridge?
         var status: String
         private var isReady = false
         private var didDeleteConnectionFile = false
         private var pasteboardTimer: Timer?
         private var lastPasteboardChangeCount = NSPasteboard.general.changeCount
 
-        init(websocketURL: String, password: String, consoleToggleRequest: Int, connectionFileURL: URL, status: String) {
+        init(websocketURL: String, password: String, consoleToggleRequest: Int,
+             connectionFileURL: URL, bridge: SpiceProxyBridge?, status: String) {
             self.websocketURL = websocketURL
             self.password = password
             self.consoleToggleRequest = consoleToggleRequest
             self.connectionFileURL = connectionFileURL
+            self.bridge = bridge
             self.status = status
+            super.init()
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -521,9 +591,9 @@ struct SpiceWebView: NSViewRepresentable {
                 didDeleteConnectionFile = true
                 do {
                     try FileManager.default.removeItem(at: connectionFileURL)
-                    webView?.evaluateJavaScript("window.setStatus && window.setStatus('SPICE 已连接；本次 .vv 文件已删除', true);")
+                    webView?.evaluateJavaScript("window.setStatus && window.setStatus('SPICE 桌面已就绪；本次 .vv 文件已删除', true);")
                 } catch {
-                    webView?.evaluateJavaScript("window.setStatus && window.setStatus(\(Self.json("SPICE 已连接，但删除 .vv 文件失败：\(error.localizedDescription)")), true);")
+                    webView?.evaluateJavaScript("window.setStatus && window.setStatus(\(Self.json("SPICE 桌面已连接，但删除 .vv 文件失败：\(error.localizedDescription)")), true);")
                 }
             default:
                 webView?.evaluateJavaScript("document.getElementById('status').textContent = \(Self.json("客户端脚本错误：\(message.body)"));")

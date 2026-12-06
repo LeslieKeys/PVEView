@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 ARCH="${1:-$(uname -m)}"
 APP_DIR="${2:-$ROOT_DIR/dist/PVEView.app}"
-VERSION="${PVEVIEW_VERSION:-1.0.1}"
+VERSION="${PVEVIEW_VERSION:-1.0.2}"
 case "$ARCH" in
     arm64|x86_64) ;;
     *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;;
