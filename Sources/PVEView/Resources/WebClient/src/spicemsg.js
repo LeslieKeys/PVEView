@@ -371,7 +371,7 @@ SpiceMsgClipboardReceive.prototype =
 {
     get_text: function()
     {
-        return new TextDecoder("utf-8").decode(this.payload);
+        return new TextDecoder("utf-8").decode(this.payload).replace(/\0+$/, "");
     }
 }
 

@@ -19,8 +19,8 @@ final class AppModel: ObservableObject {
     @Published var errorMessage: String?
     @Published var isLaunching = false
     @Published var showClient = false
-    @Published var websocketURL = "ws://127.0.0.1:5959"
-    @Published var connectionStatus = "正在连接 PVE 代理…"
+    @Published var serverEndpoint = ""
+    @Published var connectionStatus = "正在直连 PVE 服务器…"
     @Published var defaultAppMessage: String?
     @Published var isDefaultVVHandler = false
     @Published var consoleToggleRequest = 0
@@ -55,7 +55,7 @@ final class AppModel: ObservableObject {
     @Published var webdavStatusText = "未检测到共享通道"
     @Published var webdavActive = false
     @Published var vvDeletionError: String?
-    fileprivate var bridge: SpiceProxyBridge?
+    fileprivate var transport: SpiceDirectTransport?
     private var lastOpenedFile: URL?
     private var deletedConnectionFileURL: URL?
     private var workspaceObserver: NSObjectProtocol?
@@ -115,12 +115,12 @@ final class AppModel: ObservableObject {
     func open(_ url: URL, connectImmediately: Bool = false) {
         do {
             let standardizedURL = url.standardizedFileURL
-            if lastOpenedFile == standardizedURL, (showClient || isLaunching || bridge != nil) {
+            if lastOpenedFile == standardizedURL, (showClient || isLaunching || transport != nil) {
                 NSApp.activate(ignoringOtherApps: true)
                 return
             }
-            bridge?.stop()
-            bridge = nil
+            transport?.stop()
+            transport = nil
             showClient = false
             isLaunching = false
             vvDeletionError = nil
@@ -145,30 +145,16 @@ final class AppModel: ObservableObject {
             if autoFolderSharingEnabled {
                 ensureSharedFolderExistsIfDefault()
             }
-            let bridge = try SpiceProxyBridge(connection: connection, sharedFolderConfig: sharedFolderConfig)
-            self.bridge = bridge
-            connectionStatus = "等待 SPICE 客户端连接…"
-            bridge.onStatus = { [weak self] status in
+            let transport = try SpiceDirectTransport(connection: connection, sharedFolderConfig: sharedFolderConfig)
+            self.transport = transport
+            self.serverEndpoint = "spice://\(connection.target)"
+            self.connectionStatus = "正在直连 \(transport.displayEndpoint)…"
+            transport.onStatus = { [weak self] status in
                 DispatchQueue.main.async { self?.connectionStatus = status }
             }
-            bridge.start { [weak self] result in
-                Task { @MainActor in
-                    switch result {
-                    case .success(let url):
-                        self?.isLaunching = false
-                        self?.websocketURL = url
-                        self?.connectionStatus = "等待 PVE 桥接握手…"
-                        self?.errorMessage = nil
-                        self?.showClient = true
-                    case .failure(let error):
-                        self?.isLaunching = false
-                        self?.bridge?.stop()
-                        self?.bridge = nil
-                        self?.errorMessage = error.localizedDescription
-                        self?.connectionStatus = error.localizedDescription
-                    }
-                }
-            }
+            self.isLaunching = false
+            self.errorMessage = nil
+            self.showClient = true
         } catch {
             isLaunching = false
             errorMessage = error.localizedDescription
@@ -278,7 +264,7 @@ final class AppModel: ObservableObject {
             webdavStatusText = "已共享：\(sharedFolderURL.lastPathComponent)"
         case "waiting":
             webdavActive = false
-            webdavStatusText = "共享就绪（等待虚拟机挂载）"
+            webdavStatusText = "等待虚拟机内 spice-webdavd 连接 (org.spice-space.webdav.0)"
         case "disabled":
             webdavActive = false
             webdavStatusText = "文件夹共享已暂停"
@@ -291,7 +277,7 @@ final class AppModel: ObservableObject {
     }
 
     private func syncSharedFolderConfig() {
-        bridge?.sharedFolderConfig = sharedFolderConfig
+        transport?.sharedFolderConfig = sharedFolderConfig
         if !autoFolderSharingEnabled {
             webdavActive = false
             webdavStatusText = "文件夹共享已关闭"
@@ -309,8 +295,8 @@ final class AppModel: ObservableObject {
     }
 
     func disconnect() {
-        bridge?.stop()
-        bridge = nil
+        transport?.stop()
+        transport = nil
         showClient = false
         isLaunching = false
         connection = nil
@@ -361,8 +347,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        model?.bridge?.stop()
-        model?.bridge = nil
+        model?.transport?.stop()
+        model?.transport = nil
     }
 
     private func openVVFile(_ url: URL) {
@@ -394,11 +380,11 @@ struct PVEViewApp: App {
                     SpiceClientView(
                         title: connection.title,
                         connectionToken: connection.id.uuidString,
-                        websocketURL: model.websocketURL,
+                        serverEndpoint: model.serverEndpoint,
                         password: connection.sections["virt-viewer"]?["password"] ?? "",
                         consoleToggleRequest: model.consoleToggleRequest,
                         connectionFileURL: connection.fileURL,
-                        bridge: model.bridge,
+                        transport: model.transport,
                         status: model.connectionStatus,
                         autoFolderSharingEnabled: $model.autoFolderSharingEnabled,
                         autoResizeEnabled: $model.autoResizeEnabled,
@@ -613,11 +599,11 @@ struct ContentView: View {
 struct SpiceClientView: View {
     let title: String
     let connectionToken: String
-    let websocketURL: String
+    let serverEndpoint: String
     let password: String
     let consoleToggleRequest: Int
     let connectionFileURL: URL
-    let bridge: SpiceProxyBridge?
+    let transport: SpiceDirectTransport?
     let status: String
     @Binding var autoFolderSharingEnabled: Bool
     @Binding var autoResizeEnabled: Bool
@@ -697,11 +683,11 @@ struct SpiceClientView: View {
 
             SpiceWebView(
                 connectionToken: connectionToken,
-                websocketURL: websocketURL,
+                serverEndpoint: serverEndpoint,
                 password: password,
                 consoleToggleRequest: consoleToggleRequest,
                 connectionFileURL: connectionFileURL,
-                bridge: bridge,
+                transport: transport,
                 status: status,
                 webdavEnabled: autoFolderSharingEnabled,
                 autoResizeEnabled: autoResizeEnabled,
@@ -715,11 +701,11 @@ struct SpiceClientView: View {
 
 struct SpiceWebView: NSViewRepresentable {
     let connectionToken: String
-    let websocketURL: String
+    let serverEndpoint: String
     let password: String
     let consoleToggleRequest: Int
     let connectionFileURL: URL
-    let bridge: SpiceProxyBridge?
+    let transport: SpiceDirectTransport?
     let status: String
     let webdavEnabled: Bool
     let autoResizeEnabled: Bool
@@ -727,14 +713,106 @@ struct SpiceWebView: NSViewRepresentable {
     let onConnected: (String) -> Void
     let onWebDAVStatus: ([String: Any]) -> Void
 
+    private static let directSocketShimJS = """
+    window.__pveviewConfig = null;
+    window.addEventListener('error', event => window.webkit.messageHandlers.pveviewLog.postMessage(event.message));
+    window.addEventListener('unhandledrejection', event => window.webkit.messageHandlers.pveviewLog.postMessage(String(event.reason)));
+    (function() {
+      const NativeWebSocket = window.WebSocket;
+      const sockets = new Map();
+      let nextId = 1;
+      function toBase64(data) {
+        const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+        const chunks = [];
+        for (let i = 0; i < bytes.length; i += 0x8000) {
+          chunks.push(String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)));
+        }
+        return btoa(chunks.join(''));
+      }
+      function fromBase64(b64) {
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return bytes.buffer;
+      }
+      class DirectSpiceSocket extends EventTarget {
+        constructor(url, protocols) {
+          super();
+          this.url = url;
+          this.protocol = Array.isArray(protocols) ? (protocols[0] || '') : (protocols || '');
+          this.binaryType = 'arraybuffer';
+          this.readyState = 0;
+          this.bufferedAmount = 0;
+          this._id = nextId++;
+          sockets.set(this._id, this);
+          window.webkit.messageHandlers.pveviewDirectSocket.postMessage({ op: 'open', id: this._id });
+        }
+        send(data) {
+          if (this.readyState !== 1) return;
+          const buf = data instanceof ArrayBuffer ? data : (data && data.buffer ? data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) : new ArrayBuffer(0));
+          window.webkit.messageHandlers.pveviewDirectSocket.postMessage({ op: 'send', id: this._id, data: toBase64(buf) });
+        }
+        close() {
+          if (this.readyState === 2 || this.readyState === 3) return;
+          this.readyState = 3;
+          sockets.delete(this._id);
+          window.webkit.messageHandlers.pveviewDirectSocket.postMessage({ op: 'close', id: this._id });
+        }
+      }
+      DirectSpiceSocket.CONNECTING = 0;
+      DirectSpiceSocket.OPEN = 1;
+      DirectSpiceSocket.CLOSING = 2;
+      DirectSpiceSocket.CLOSED = 3;
+      window.__pveviewDirectRecv = function(id, b64) {
+        const sock = sockets.get(id);
+        if (!sock || sock.readyState !== 1) return;
+        const ev = new MessageEvent('message', { data: fromBase64(b64) });
+        if (typeof sock.onmessage === 'function') sock.onmessage(ev);
+        sock.dispatchEvent(ev);
+      };
+      window.__pveviewDirectEvent = function(id, kind, detail) {
+        const sock = sockets.get(id);
+        if (!sock) return;
+        if (kind === 'open') {
+          sock.readyState = 1;
+          const ev = new Event('open');
+          if (typeof sock.onopen === 'function') sock.onopen(ev);
+          sock.dispatchEvent(ev);
+        } else if (kind === 'error') {
+          const ev = new ErrorEvent('error', { message: detail || 'Connection error' });
+          if (typeof sock.onerror === 'function') sock.onerror(ev);
+          sock.dispatchEvent(ev);
+        } else if (kind === 'close') {
+          sock.readyState = 3;
+          sockets.delete(id);
+          const ev = new CloseEvent('close');
+          if (typeof sock.onclose === 'function') sock.onclose(ev);
+          sock.dispatchEvent(ev);
+        }
+      };
+      function PatchedWebSocket(url, protocols) {
+        if (typeof url === 'string' && url.startsWith('spice://')) {
+          return new DirectSpiceSocket(url, protocols);
+        }
+        return protocols !== undefined ? new NativeWebSocket(url, protocols) : new NativeWebSocket(url);
+      }
+      PatchedWebSocket.CONNECTING = 0;
+      PatchedWebSocket.OPEN = 1;
+      PatchedWebSocket.CLOSING = 2;
+      PatchedWebSocket.CLOSED = 3;
+      PatchedWebSocket.prototype = NativeWebSocket.prototype;
+      window.WebSocket = PatchedWebSocket;
+    })();
+    """
+
     func makeCoordinator() -> Coordinator {
         Coordinator(
             connectionToken: connectionToken,
-            websocketURL: websocketURL,
+            serverEndpoint: serverEndpoint,
             password: password,
             consoleToggleRequest: consoleToggleRequest,
             connectionFileURL: connectionFileURL,
-            bridge: bridge,
+            transport: transport,
             status: status,
             webdavEnabled: webdavEnabled,
             autoResizeEnabled: autoResizeEnabled,
@@ -753,27 +831,33 @@ struct SpiceWebView: NSViewRepresentable {
         configuration.userContentController.add(context.coordinator, name: "pveviewClipboardWrite")
         configuration.userContentController.add(context.coordinator, name: "pveviewConnected")
         configuration.userContentController.add(context.coordinator, name: "pveviewWebDAVStatus")
-        let pendingConfig = "window.__pveviewConfig = null; window.addEventListener('error', event => window.webkit.messageHandlers.pveviewLog.postMessage(event.message)); window.addEventListener('unhandledrejection', event => window.webkit.messageHandlers.pveviewLog.postMessage(String(event.reason)));"
+        configuration.userContentController.add(context.coordinator, name: "pveviewDirectSocket")
+        configuration.userContentController.add(context.coordinator, name: "pveviewWebDAV")
         configuration.userContentController.addUserScript(
-            WKUserScript(source: pendingConfig, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+            WKUserScript(source: Self.directSocketShimJS, injectionTime: .atDocumentStart, forMainFrameOnly: true)
         )
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
         context.coordinator.webView = webView
+        context.coordinator.bindTransport()
         webView.load(URLRequest(url: URL(string: "pveview://app/index.html")!))
         return webView
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
         let statusChanged = context.coordinator.status != status
+        let transportChanged = context.coordinator.transport !== transport
         context.coordinator.connectionToken = connectionToken
-        context.coordinator.websocketURL = websocketURL
+        context.coordinator.serverEndpoint = serverEndpoint
         context.coordinator.password = password
         context.coordinator.status = status
         context.coordinator.connectionFileURL = connectionFileURL
-        context.coordinator.bridge = bridge
+        context.coordinator.transport = transport
         context.coordinator.onConnected = onConnected
         context.coordinator.onWebDAVStatus = onWebDAVStatus
+        if transportChanged {
+            context.coordinator.bindTransport()
+        }
         if context.coordinator.webdavEnabled != webdavEnabled {
             context.coordinator.webdavEnabled = webdavEnabled
             context.coordinator.updateWebDAVEnabled()
@@ -801,11 +885,11 @@ struct SpiceWebView: NSViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         weak var webView: WKWebView?
         var connectionToken: String
-        var websocketURL: String
+        var serverEndpoint: String
         var password: String
         var consoleToggleRequest: Int
         var connectionFileURL: URL
-        var bridge: SpiceProxyBridge?
+        var transport: SpiceDirectTransport?
         var status: String
         var webdavEnabled: Bool
         var autoResizeEnabled: Bool
@@ -814,19 +898,23 @@ struct SpiceWebView: NSViewRepresentable {
         var onWebDAVStatus: ([String: Any]) -> Void
         private var isReady = false
         private var pasteboardTimer: Timer?
+        private var appActiveObserver: NSObjectProtocol?
         private var lastPasteboardChangeCount = NSPasteboard.general.changeCount
+        private let inboundLock = NSLock()
+        private var pendingInbound: [Int: Data] = [:]
+        private var inboundDrainScheduled = false
 
-        init(connectionToken: String, websocketURL: String, password: String, consoleToggleRequest: Int,
-             connectionFileURL: URL, bridge: SpiceProxyBridge?, status: String,
+        init(connectionToken: String, serverEndpoint: String, password: String, consoleToggleRequest: Int,
+             connectionFileURL: URL, transport: SpiceDirectTransport?, status: String,
              webdavEnabled: Bool, autoResizeEnabled: Bool, hidpiResizeEnabled: Bool,
              onConnected: @escaping (String) -> Void,
              onWebDAVStatus: @escaping ([String: Any]) -> Void) {
             self.connectionToken = connectionToken
-            self.websocketURL = websocketURL
+            self.serverEndpoint = serverEndpoint
             self.password = password
             self.consoleToggleRequest = consoleToggleRequest
             self.connectionFileURL = connectionFileURL
-            self.bridge = bridge
+            self.transport = transport
             self.status = status
             self.webdavEnabled = webdavEnabled
             self.autoResizeEnabled = autoResizeEnabled
@@ -836,12 +924,107 @@ struct SpiceWebView: NSViewRepresentable {
             super.init()
         }
 
+        func bindTransport() {
+            transport?.onEvent = { [weak self] event in
+                self?.handleTransportEvent(event)
+            }
+            transport?.onWebDAVOutbound = { [weak self] data in
+                let b64 = data.base64EncodedString()
+                DispatchQueue.main.async {
+                    self?.webView?.callAsyncJavaScript(
+                        "window.__pveviewWebDAVSend && window.__pveviewWebDAVSend(data);",
+                        arguments: ["data": b64],
+                        in: nil,
+                        in: .defaultClient
+                    )
+                }
+            }
+        }
+
+        private func handleTransportEvent(_ event: SpiceDirectTransport.Event) {
+            switch event {
+            case .data(let channelID, let data):
+                inboundLock.lock()
+                if pendingInbound[channelID] != nil {
+                    pendingInbound[channelID]?.append(data)
+                } else {
+                    pendingInbound[channelID] = data
+                }
+                let shouldSchedule = !inboundDrainScheduled
+                if shouldSchedule { inboundDrainScheduled = true }
+                inboundLock.unlock()
+
+                if shouldSchedule {
+                    DispatchQueue.main.async { [weak self] in
+                        self?.drainInboundData()
+                    }
+                }
+            case .open(let channelID):
+                DispatchQueue.main.async { [weak self] in
+                    self?.webView?.callAsyncJavaScript(
+                        "window.__pveviewDirectEvent && window.__pveviewDirectEvent(id, 'open', '');",
+                        arguments: ["id": channelID],
+                        in: nil,
+                        in: .defaultClient
+                    )
+                }
+            case .error(let channelID, let message):
+                DispatchQueue.main.async { [weak self] in
+                    self?.webView?.callAsyncJavaScript(
+                        "window.__pveviewDirectEvent && window.__pveviewDirectEvent(id, 'error', msg);",
+                        arguments: ["id": channelID, "msg": message],
+                        in: nil,
+                        in: .defaultClient
+                    )
+                }
+            case .close(let channelID):
+                DispatchQueue.main.async { [weak self] in
+                    self?.drainInboundData()
+                    self?.webView?.callAsyncJavaScript(
+                        "window.__pveviewDirectEvent && window.__pveviewDirectEvent(id, 'close', '');",
+                        arguments: ["id": channelID],
+                        in: nil,
+                        in: .defaultClient
+                    )
+                }
+            }
+        }
+
+        private func drainInboundData() {
+            inboundLock.lock()
+            let batch = pendingInbound
+            pendingInbound.removeAll(keepingCapacity: true)
+            inboundDrainScheduled = false
+            inboundLock.unlock()
+
+            guard let webView else { return }
+            for (channelID, data) in batch where !data.isEmpty {
+                let b64 = data.base64EncodedString()
+                webView.callAsyncJavaScript(
+                    "window.__pveviewDirectRecv && window.__pveviewDirectRecv(id, data);",
+                    arguments: ["id": channelID, "data": b64],
+                    in: nil,
+                    in: .defaultClient
+                )
+            }
+        }
+
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             isReady = true
             configureWhenReady()
             pasteboardTimer?.invalidate()
-            pasteboardTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-                self?.checkHostClipboard()
+            pasteboardTimer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: true) { [weak self] _ in
+                self?.checkHostClipboard(force: false)
+            }
+            if let appActiveObserver {
+                NotificationCenter.default.removeObserver(appActiveObserver)
+            }
+            appActiveObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didBecomeActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.checkHostClipboard(force: true)
             }
         }
 
@@ -855,6 +1038,39 @@ struct SpiceWebView: NSViewRepresentable {
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             switch message.name {
+            case "pveviewDirectSocket":
+                guard let dict = message.body as? [String: Any],
+                      let op = dict["op"] as? String,
+                      let id = dict["id"] as? Int else { return }
+                switch op {
+                case "open":
+                    transport?.openChannel(id: id)
+                case "send":
+                    if let b64 = dict["data"] as? String,
+                       let data = Data(base64Encoded: b64) {
+                        transport?.send(channelID: id, data: data)
+                    }
+                case "close":
+                    transport?.closeChannel(id: id)
+                default:
+                    break
+                }
+            case "pveviewWebDAV":
+                guard let dict = message.body as? [String: Any],
+                      let op = dict["op"] as? String else { return }
+                switch op {
+                case "open":
+                    transport?.openWebDAV()
+                case "data":
+                    if let b64 = dict["data"] as? String,
+                       let data = Data(base64Encoded: b64) {
+                        transport?.receiveWebDAVBytes(data)
+                    }
+                case "close":
+                    transport?.closeWebDAV()
+                default:
+                    break
+                }
             case "pveviewClipboardRead":
                 let text = NSPasteboard.general.string(forType: .string) ?? ""
                 webView?.evaluateJavaScript("window.provideHostClipboard && window.provideHostClipboard(\(Self.json(text)));")
@@ -881,7 +1097,7 @@ struct SpiceWebView: NSViewRepresentable {
 
         func configureWhenReady() {
             guard isReady, let webView,
-                  let data = try? JSONSerialization.data(withJSONObject: [websocketURL, password, webdavEnabled, autoResizeEnabled, hidpiResizeEnabled, connectionToken]),
+                  let data = try? JSONSerialization.data(withJSONObject: [serverEndpoint, password, webdavEnabled, autoResizeEnabled, hidpiResizeEnabled, connectionToken]),
                   let json = String(data: data, encoding: .utf8) else { return }
             webView.evaluateJavaScript("window.__pveviewConfig = \(json); if (window.configureSpice) window.configureSpice(\(json));")
         }
@@ -901,9 +1117,9 @@ struct SpiceWebView: NSViewRepresentable {
             webView.evaluateJavaScript("window.setDisplayOptions && window.setDisplayOptions(\(autoResizeEnabled ? "true" : "false"), \(hidpiResizeEnabled ? "true" : "false"));")
         }
 
-        private func checkHostClipboard() {
+        private func checkHostClipboard(force: Bool) {
             let pasteboard = NSPasteboard.general
-            guard pasteboard.changeCount != lastPasteboardChangeCount else { return }
+            if !force, pasteboard.changeCount == lastPasteboardChangeCount { return }
             lastPasteboardChangeCount = pasteboard.changeCount
             guard isReady, let webView else { return }
             guard pasteboard.string(forType: .string) != nil else { return }
@@ -913,6 +1129,12 @@ struct SpiceWebView: NSViewRepresentable {
         func stop() {
             pasteboardTimer?.invalidate()
             pasteboardTimer = nil
+            if let appActiveObserver {
+                NotificationCenter.default.removeObserver(appActiveObserver)
+                self.appActiveObserver = nil
+            }
+            transport?.onEvent = nil
+            transport?.onWebDAVOutbound = nil
             webView?.evaluateJavaScript("window.dispatchEvent(new Event('pveview-stop'));")
         }
 

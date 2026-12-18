@@ -195,4 +195,29 @@ final class PVEViewTests: XCTestCase {
         config.readOnly = true
         XCTAssertTrue(sendHTTP(1, Data("PUT /docs/ro.txt HTTP/1.1\r\nHost: localhost:9843\r\nContent-Length: 1\r\n\r\na".utf8)).contains("403 Forbidden"))
     }
+
+    func testWebDAVAutoDetectsBigEndianMuxHeader() throws {
+        let config = SharedFolderConfiguration(directoryURL: tempDir, enabled: true, readOnly: false)
+        var outbound: [ByteBuffer] = []
+        let session = SpiceWebDAVMuxSession(
+            configProvider: { config },
+            sendFrame: { outbound.append($0) }
+        )
+
+        let req = Data("OPTIONS / HTTP/1.1\r\nHost: localhost:9843\r\n\r\n".utf8)
+        var frame = ByteBufferAllocator().buffer(capacity: 10 + req.count)
+        frame.writeInteger(Int64(7), endianness: .big, as: Int64.self)
+        frame.writeInteger(UInt16(req.count), endianness: .big, as: UInt16.self)
+        frame.writeBytes(req)
+        session.receiveMuxBytes(&frame)
+
+        XCTAssertFalse(outbound.isEmpty)
+        var respBuf = outbound[0]
+        let cid = respBuf.readInteger(endianness: .big, as: Int64.self)
+        let size = respBuf.readInteger(endianness: .big, as: UInt16.self)
+        XCTAssertEqual(cid, 7)
+        XCTAssertGreaterThan(size ?? 0, 0)
+        let text = respBuf.readString(length: Int(size!)) ?? ""
+        XCTAssertTrue(text.contains("HTTP/1.1 200 OK"))
+    }
 }

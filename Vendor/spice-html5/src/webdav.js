@@ -26,6 +26,26 @@ import {
     SpiceMsgcSpicevmcData,
 } from './spicemsg.js';
 
+function arrayBufferToBase64(buffer)
+{
+    var bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+    var chunks = [];
+    var chunkSize = 0x8000;
+    for (var i = 0; i < bytes.length; i += chunkSize)
+        chunks.push(String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize)));
+    return btoa(chunks.join(''));
+}
+
+function base64ToUint8Array(base64)
+{
+    var binary = atob(base64);
+    var len = binary.length;
+    var bytes = new Uint8Array(len);
+    for (var i = 0; i < len; i++)
+        bytes[i] = binary.charCodeAt(i);
+    return bytes;
+}
+
 function SpiceWebdavConn(o)
 {
     DEBUG > 0 && console.log('SPICE webdav: created SPICE webdav channel');
@@ -33,13 +53,35 @@ function SpiceWebdavConn(o)
     this.portOpened = false;
     this.portInitialized = false;
     this.enabled = Boolean(o && o.parent && o.parent.webdav_enabled);
-    this.dav_ws = null;
-    this.pending_inbound = [];
-    this.base_uri = o && o.uri ? o.uri : '';
+    this.bridgeOpen = false;
     SpiceConn.apply(this, arguments);
+    this.register_native_receiver();
 }
 
 SpiceWebdavConn.prototype = Object.create(SpiceConn.prototype);
+
+SpiceWebdavConn.prototype.register_native_receiver = function()
+{
+    var self = this;
+    window.__pveviewWebDAVSend = function(base64)
+    {
+        if (!self.enabled || self.state !== 'ready' || !base64)
+            return;
+        var bytes = base64ToUint8Array(base64);
+        if (bytes.byteLength === 0)
+            return;
+        var payload = new SpiceMsgcSpicevmcData(bytes);
+        var mr = new SpiceMiniData();
+        mr.build_msg(Constants.SPICE_MSGC_SPICEVMC_DATA, payload);
+        self.send_msg(mr);
+    };
+};
+
+SpiceWebdavConn.prototype.post_native = function(payload)
+{
+    if (window.webkit && window.webkit.messageHandlers.pveviewWebDAV)
+        window.webkit.messageHandlers.pveviewWebDAV.postMessage(payload);
+};
 
 SpiceWebdavConn.prototype.notify_status = function(state, detail)
 {
@@ -65,58 +107,21 @@ SpiceWebdavConn.prototype.send_port_event = function(eventCode)
     this.send_msg(mr);
 };
 
-SpiceWebdavConn.prototype.open_dav_socket = function()
+SpiceWebdavConn.prototype.open_dav_bridge = function()
 {
-    if (this.dav_ws && (this.dav_ws.readyState === WebSocket.OPEN || this.dav_ws.readyState === WebSocket.CONNECTING))
+    if (this.bridgeOpen)
         return;
-
-    var base = this.base_uri || (this.ws ? this.ws.url : '');
-    if (!base)
-        return;
-    var davUrl = base.replace(/\/$/, '') + '/webdav';
-    var ws = new WebSocket(davUrl, 'binary');
-    ws.binaryType = 'arraybuffer';
-    this.dav_ws = ws;
-
-    ws.addEventListener('open', () => {
-        if (this.dav_ws !== ws)
-            return;
-        while (this.pending_inbound.length > 0 && ws.readyState === WebSocket.OPEN)
-            ws.send(this.pending_inbound.shift());
-        this.notify_status(this.portOpened ? 'active' : 'waiting');
-    });
-
-    ws.addEventListener('message', event => {
-        if (this.dav_ws !== ws || !this.enabled || this.state !== 'ready')
-            return;
-        if (!(event.data instanceof ArrayBuffer) || event.data.byteLength === 0)
-            return;
-        var payload = new SpiceMsgcSpicevmcData(event.data);
-        var mr = new SpiceMiniData();
-        mr.build_msg(Constants.SPICE_MSGC_SPICEVMC_DATA, payload);
-        this.send_msg(mr);
-    });
-
-    ws.addEventListener('close', () => {
-        if (this.dav_ws === ws)
-            this.dav_ws = null;
-    });
-
-    ws.addEventListener('error', () => {
-        if (this.dav_ws === ws)
-            this.notify_status('error', '本地 WebDAV 桥接连接异常');
-    });
+    this.bridgeOpen = true;
+    this.register_native_receiver();
+    this.post_native({ op: 'open' });
 };
 
-SpiceWebdavConn.prototype.close_dav_socket = function()
+SpiceWebdavConn.prototype.close_dav_bridge = function()
 {
-    this.pending_inbound = [];
-    if (this.dav_ws)
-    {
-        var ws = this.dav_ws;
-        this.dav_ws = null;
-        try { ws.close(); } catch (_) {}
-    }
+    if (!this.bridgeOpen)
+        return;
+    this.bridgeOpen = false;
+    this.post_native({ op: 'close' });
 };
 
 SpiceWebdavConn.prototype.set_enabled = function(enabled)
@@ -130,13 +135,13 @@ SpiceWebdavConn.prototype.set_enabled = function(enabled)
 
     if (this.enabled)
     {
-        this.open_dav_socket();
+        this.open_dav_bridge();
         this.send_port_event(Constants.SPICE_PORT_EVENT_OPENED);
         this.notify_status(this.portOpened ? 'active' : 'waiting');
     }
     else
     {
-        this.close_dav_socket();
+        this.close_dav_bridge();
         this.send_port_event(Constants.SPICE_PORT_EVENT_CLOSED);
         this.notify_status('disabled');
     }
@@ -157,7 +162,7 @@ SpiceWebdavConn.prototype.process_channel_message = function(msg)
 
         if (this.enabled)
         {
-            this.open_dav_socket();
+            this.open_dav_bridge();
             this.send_port_event(Constants.SPICE_PORT_EVENT_OPENED);
             this.notify_status(this.portOpened ? 'active' : 'waiting');
         }
@@ -174,11 +179,11 @@ SpiceWebdavConn.prototype.process_channel_message = function(msg)
         if (eventCode === Constants.SPICE_PORT_EVENT_OPENED)
         {
             this.portOpened = true;
+            this.log_info('SPICE WebDAV port opened by guest (' + (this.portName || 'webdav') + ')');
             if (this.enabled)
             {
-                this.close_dav_socket();
-                this.open_dav_socket();
-                this.send_port_event(Constants.SPICE_PORT_EVENT_OPENED);
+                this.close_dav_bridge();
+                this.open_dav_bridge();
                 this.notify_status('active');
             }
             else
@@ -189,7 +194,8 @@ SpiceWebdavConn.prototype.process_channel_message = function(msg)
         else if (eventCode === Constants.SPICE_PORT_EVENT_CLOSED)
         {
             this.portOpened = false;
-            this.close_dav_socket();
+            this.log_info('SPICE WebDAV port closed by guest');
+            this.close_dav_bridge();
             this.notify_status(this.enabled ? 'waiting' : 'disabled');
         }
         return true;
@@ -203,11 +209,8 @@ SpiceWebdavConn.prototype.process_channel_message = function(msg)
             this.portOpened = true;
             this.notify_status('active');
         }
-        this.open_dav_socket();
-        if (this.dav_ws && this.dav_ws.readyState === WebSocket.OPEN)
-            this.dav_ws.send(msg.data);
-        else if (this.dav_ws && this.dav_ws.readyState === WebSocket.CONNECTING)
-            this.pending_inbound.push(msg.data);
+        this.open_dav_bridge();
+        this.post_native({ op: 'data', data: arrayBufferToBase64(msg.data) });
         return true;
     }
 
@@ -216,7 +219,8 @@ SpiceWebdavConn.prototype.process_channel_message = function(msg)
 
 SpiceWebdavConn.prototype.cleanup = function()
 {
-    this.close_dav_socket();
+    this.close_dav_bridge();
+    window.__pveviewWebDAVSend = null;
     SpiceConn.prototype.cleanup.call(this);
 };
 

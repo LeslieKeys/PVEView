@@ -76,7 +76,8 @@ function SpiceMainConn()
     this.file_xfer_task_id = 0;
     this.file_xfer_read_queue = [];
     this.ports = [];
-    this.agent_caps = [0]
+    this.agent_caps = [0];
+    this.agent_caps_received = false;
 }
 
 SpiceMainConn.prototype = Object.create(SpiceConn.prototype);
@@ -255,8 +256,10 @@ SpiceMainConn.prototype.process_channel_message = function(msg)
         {
             var agent_caps = new Messages.VDAgentAnnounceCapabilities(agent_data.data);
             this.agent_caps = [agent_caps.caps];
+            this.agent_caps_received = true;
             if (agent_caps.request)
                 this.announce_agent_capabilities(0);
+            this.send_clipboard_grab();
             if (this.onagentcaps !== undefined)
                 this.onagentcaps(this);
             return true;
@@ -641,12 +644,15 @@ window.provideHostClipboard = function(text)
 
 SpiceMainConn.prototype.send_clipboard_grab = function()
 {
+    if (!this.agent_connected || !this.agent_caps_received)
+        return;
+
     DEBUG > 1 && console.log("browser is asking agent to grab clipboard");
 
     // Send clipboard grab to agent. Agent will then ask for the host os clipboard contents in a dedicated message.
     const type = Constants.VD_AGENT_CLIPBOARD_UTF8_TEXT;
     const grab_message = new Messages.SpiceMsgClipboardGrab(type, this.agent_caps);
-    this.send_agent_message(Constants.VD_AGENT_CLIPBOARD_GRAB, grab_message)
+    this.send_agent_message(Constants.VD_AGENT_CLIPBOARD_GRAB, grab_message);
 }
 
 SpiceMainConn.prototype.connect_agent = function()

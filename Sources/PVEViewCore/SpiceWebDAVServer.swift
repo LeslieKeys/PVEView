@@ -30,6 +30,7 @@ public final class SpiceWebDAVMuxSession {
     private var inboundBuffer: ByteBuffer
     private var clients: [Int64: WebDAVClientConnection] = [:]
     private let engine = SpiceWebDAVEngine()
+    private var wireEndianness: Endianness?
 
     public init(
         allocator: ByteBufferAllocator = ByteBufferAllocator(),
@@ -52,8 +53,26 @@ public final class SpiceWebDAVMuxSession {
 
         while inboundBuffer.readableBytes >= 10 {
             let readerIndex = inboundBuffer.readerIndex
-            guard let clientID = inboundBuffer.getInteger(at: readerIndex, endianness: .little, as: Int64.self),
-                  let payloadSize = inboundBuffer.getInteger(at: readerIndex + 8, endianness: .little, as: UInt16.self) else {
+            if wireEndianness == nil,
+               let leSize = inboundBuffer.getInteger(at: readerIndex + 8, endianness: .little, as: UInt16.self),
+               let beSize = inboundBuffer.getInteger(at: readerIndex + 8, endianness: .big, as: UInt16.self),
+               leSize != beSize {
+                let avail = inboundBuffer.readableBytes
+                if 10 + Int(leSize) == avail {
+                    wireEndianness = .little
+                } else if 10 + Int(beSize) == avail {
+                    wireEndianness = .big
+                } else if leSize > 0 && leSize <= 8192 && beSize > 8192 {
+                    wireEndianness = .little
+                } else if beSize > 0 && beSize <= 8192 && leSize > 8192 {
+                    wireEndianness = .big
+                } else {
+                    wireEndianness = .little
+                }
+            }
+            let endian = wireEndianness ?? .little
+            guard let clientID = inboundBuffer.getInteger(at: readerIndex, endianness: endian, as: Int64.self),
+                  let payloadSize = inboundBuffer.getInteger(at: readerIndex + 8, endianness: endian, as: UInt16.self) else {
                 break
             }
             let totalNeeded = 10 + Int(payloadSize)
@@ -115,14 +134,15 @@ public final class SpiceWebDAVMuxSession {
 
     private func sendMuxData(clientID: Int64, data: Data) {
         guard !data.isEmpty else { return }
+        let endian = wireEndianness ?? .little
         let maxChunk = Int(UInt16.max)
         var offset = 0
         while offset < data.count {
             let end = min(offset + maxChunk, data.count)
             let chunk = data[offset..<end]
             var out = allocator.buffer(capacity: 10 + chunk.count)
-            out.writeInteger(clientID, endianness: .little, as: Int64.self)
-            out.writeInteger(UInt16(chunk.count), endianness: .little, as: UInt16.self)
+            out.writeInteger(clientID, endianness: endian, as: Int64.self)
+            out.writeInteger(UInt16(chunk.count), endianness: endian, as: UInt16.self)
             out.writeBytes(chunk)
             sendFrame(out)
             offset = end
@@ -130,9 +150,10 @@ public final class SpiceWebDAVMuxSession {
     }
 
     private func sendMuxClose(clientID: Int64) {
+        let endian = wireEndianness ?? .little
         var out = allocator.buffer(capacity: 10)
-        out.writeInteger(clientID, endianness: .little, as: Int64.self)
-        out.writeInteger(UInt16(0), endianness: .little, as: UInt16.self)
+        out.writeInteger(clientID, endianness: endian, as: Int64.self)
+        out.writeInteger(UInt16(0), endianness: endian, as: UInt16.self)
         sendFrame(out)
     }
 }
