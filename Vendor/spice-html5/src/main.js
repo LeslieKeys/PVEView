@@ -257,6 +257,8 @@ SpiceMainConn.prototype.process_channel_message = function(msg)
             this.agent_caps = [agent_caps.caps];
             if (agent_caps.request)
                 this.announce_agent_capabilities(0);
+            if (this.onagentcaps !== undefined)
+                this.onagentcaps(this);
             return true;
         }
         else if (agent_data.type == Constants.VD_AGENT_FILE_XFER_STATUS)

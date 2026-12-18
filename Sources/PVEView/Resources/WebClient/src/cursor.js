@@ -117,6 +117,8 @@ SpiceCursorConn.prototype.process_channel_message = function(msg)
     if (msg.type == Constants.SPICE_MSG_CURSOR_RESET)
     {
         DEBUG > 1 && console.log("SpiceMsgCursorReset");
+        this.last_cursor = null;
+        this.remove_simulated_cursor();
         document.getElementById(this.parent.screen_id).style.cursor = "auto";
         return true;
     }
@@ -249,6 +251,51 @@ function cursor_to_rgba(header, data)
     return null;
 }
 
+function get_display_scale(screen)
+{
+    if (! screen)
+        return 1;
+    var canvas = screen.querySelector('canvas');
+    if (! canvas || ! canvas.width || ! canvas.height)
+        return 1;
+    var rect = canvas.getBoundingClientRect();
+    if (! rect.width || ! rect.height)
+        return 1;
+    var scale = Math.min(rect.width / canvas.width, rect.height / canvas.height);
+    if (! isFinite(scale) || scale <= 0)
+        return 1;
+    return Math.max(0.2, Math.min(2.0, scale));
+}
+
+function rgba_to_png_data_url(srcW, srcH, rgba, dstW, dstH)
+{
+    var srcCanvas = document.createElement('canvas');
+    srcCanvas.width = srcW;
+    srcCanvas.height = srcH;
+    var srcCtx = srcCanvas.getContext('2d');
+    var imgData = srcCtx.createImageData(srcW, srcH);
+    imgData.data.set(rgba);
+    srcCtx.putImageData(imgData, 0, 0);
+
+    if (dstW === srcW && dstH === srcH)
+        return srcCanvas.toDataURL('image/png');
+
+    var dstCanvas = document.createElement('canvas');
+    dstCanvas.width = dstW;
+    dstCanvas.height = dstH;
+    var dstCtx = dstCanvas.getContext('2d');
+    dstCtx.imageSmoothingEnabled = true;
+    dstCtx.imageSmoothingQuality = 'high';
+    dstCtx.drawImage(srcCanvas, 0, 0, srcW, srcH, 0, 0, dstW, dstH);
+    return dstCanvas.toDataURL('image/png');
+}
+
+SpiceCursorConn.prototype.refresh_cursor = function()
+{
+    if (this.last_cursor)
+        this.set_cursor(this.last_cursor);
+}
+
 /* True if the shape was converted and applied. */
 SpiceCursorConn.prototype.set_cursor = function(cursor)
 {
@@ -256,20 +303,50 @@ SpiceCursorConn.prototype.set_cursor = function(cursor)
     if (! rgba)
         return false;
 
-    var pngstr = create_rgba_png(cursor.header.width, cursor.header.height, rgba);
-    var curstr = 'url(data:image/png,' + pngstr + ') ' +
-        cursor.header.hot_spot_x + ' ' + cursor.header.hot_spot_y + ", default";
+    this.last_cursor = cursor;
     var screen = document.getElementById(this.parent.screen_id);
+    if (! screen)
+        return false;
+
+    var srcW = cursor.header.width;
+    var srcH = cursor.header.height;
+    var displayScale = get_display_scale(screen);
+    var cssW = Math.max(1, Math.round(srcW * displayScale));
+    var cssH = Math.max(1, Math.round(srcH * displayScale));
+    var hotX = Math.max(0, Math.min(cssW - 1, Math.round(cursor.header.hot_spot_x * displayScale)));
+    var hotY = Math.max(0, Math.min(cssH - 1, Math.round(cursor.header.hot_spot_y * displayScale)));
+    var dpr = Math.max(1, Math.min(3, Math.round((window.devicePixelRatio || 1) * 100) / 100));
+
+    var too_large = cssW > MAX_CSS_CURSOR || cssH > MAX_CSS_CURSOR;
+    var applied = false;
     screen.style.cursor = 'auto';
-    screen.style.cursor = curstr;
-    /* Chromium and Firefox drop a cursor image over 128 px on a side
-       without saying so: the computed style still reads as the url,
-       and the pointer is the plain arrow, with the arrow's hot spot,
-       so it points somewhere other than the guest's cursor does.  A
-       shape that size is drawn under the pointer instead. */
-    var too_large = cursor.header.width > MAX_CSS_CURSOR || cursor.header.height > MAX_CSS_CURSOR;
-    if (too_large || window.getComputedStyle(screen, null).cursor == 'auto')
-        SpiceSimulateCursor.simulate_cursor(this, cursor, screen, pngstr, too_large);
+
+    if (! too_large)
+    {
+        if (dpr > 1)
+        {
+            var hiW = Math.max(1, Math.round(cssW * dpr));
+            var hiH = Math.max(1, Math.round(cssH * dpr));
+            var hiUrl = rgba_to_png_data_url(srcW, srcH, rgba, hiW, hiH);
+            screen.style.cursor = '-webkit-image-set(url("' + hiUrl + '") ' + dpr + 'x) ' +
+                hotX + ' ' + hotY + ', default';
+            if (window.getComputedStyle(screen, null).cursor !== 'auto')
+                applied = true;
+        }
+        if (! applied)
+        {
+            var url1x = rgba_to_png_data_url(srcW, srcH, rgba, cssW, cssH);
+            screen.style.cursor = 'url("' + url1x + '") ' + hotX + ' ' + hotY + ', default';
+            if (window.getComputedStyle(screen, null).cursor !== 'auto')
+                applied = true;
+        }
+    }
+
+    if (! applied)
+    {
+        var pngstr = create_rgba_png(srcW, srcH, rgba);
+        SpiceSimulateCursor.simulate_cursor(this, cursor, screen, pngstr, too_large, displayScale);
+    }
     else
     {
         /* This cursor took effect natively, so drop the simulated one
@@ -286,6 +363,7 @@ SpiceCursorConn.prototype.set_cursor = function(cursor)
    or the mousemove handler would keep painting it. */
 SpiceCursorConn.prototype.hide_cursor = function()
 {
+    this.last_cursor = null;
     document.getElementById(this.parent.screen_id).style.cursor = "none";
     this.remove_simulated_cursor();
 }
@@ -305,6 +383,7 @@ SpiceCursorConn.prototype.cleanup = function()
        it would sit frozen over the next session, and a guest that ended
        with its pointer hidden (or a custom shape) would leave the next
        one without a visible pointer until it sends a shape of its own. */
+    this.last_cursor = null;
     this.remove_simulated_cursor();
     var screen = document.getElementById(this.parent.screen_id);
     if (screen)

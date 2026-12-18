@@ -61,8 +61,9 @@ unknown_cursor: function(sha1, curdata)
 
 /* force: the browser cannot show this shape as a CSS cursor (too large),
    so it is drawn under the pointer without consulting the computed style. */
-simulate_cursor: function (spicecursor, cursor, screen, pngstr, force)
+simulate_cursor: function (spicecursor, cursor, screen, pngstr, force, displayScale)
 {
+    var scale = (typeof displayScale === 'number' && isFinite(displayScale) && displayScale > 0) ? displayScale : 1;
     var cursor_sha = hex_sha1(pngstr + ' ' + cursor.header.hot_spot_x + ' ' + cursor.header.hot_spot_y);
     if (! force && typeof SpiceSimulateCursor.cursors != 'undefined')
         if (typeof SpiceSimulateCursor.cursors[cursor_sha] != 'undefined')
@@ -95,9 +96,11 @@ simulate_cursor: function (spicecursor, cursor, screen, pngstr, force)
         }
 
         spicecursor.spice_simulated_cursor.src = 'data:image/png,' + pngstr;
+        spicecursor.spice_simulated_cursor.style.width = Math.max(1, Math.round(cursor.header.width * scale)) + 'px';
+        spicecursor.spice_simulated_cursor.style.height = Math.max(1, Math.round(cursor.header.height * scale)) + 'px';
 
-        spicecursor.spice_simulated_cursor.spice_hot_x = cursor.header.hot_spot_x;
-        spicecursor.spice_simulated_cursor.spice_hot_y = cursor.header.hot_spot_y;
+        spicecursor.spice_simulated_cursor.spice_hot_x = Math.round(cursor.header.hot_spot_x * scale);
+        spicecursor.spice_simulated_cursor.spice_hot_y = Math.round(cursor.header.hot_spot_y * scale);
 
         spicecursor.spice_simulated_cursor.style.pointerEvents = "none";
     }

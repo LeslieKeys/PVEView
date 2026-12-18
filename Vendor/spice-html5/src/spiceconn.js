@@ -86,10 +86,16 @@ function SpiceConn(o)
         this.onagent = o.onagent;
     if (o.ondisplayready !== undefined)
         this.ondisplayready = o.ondisplayready;
+    if (o.onagentcaps !== undefined)
+        this.onagentcaps = o.onagentcaps;
     if (o.onwebdavstatus !== undefined)
         this.onwebdavstatus = o.onwebdavstatus;
     if (o.webdav_enabled !== undefined)
         this.webdav_enabled = o.webdav_enabled;
+    if (o.auto_resize !== undefined)
+        this.auto_resize = o.auto_resize;
+    if (o.hidpi_resize !== undefined)
+        this.hidpi_resize = o.hidpi_resize;
 
     this.state = "connecting";
     this.ws.parent = this;

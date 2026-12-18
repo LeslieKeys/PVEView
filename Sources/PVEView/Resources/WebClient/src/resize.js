@@ -18,40 +18,44 @@
    along with spice-html5.  If not, see <http://www.gnu.org/licenses/>.
 */
 
-/*----------------------------------------------------------------------------
-**  resize.js
-**      This bit of Javascript is a set of logic to help with window
-**  resizing, using the agent channel to request screen resizes.
-**
-**  It's a bit tricky, as we want to wait for resizing to settle down
-**  before sending a size.  Further, while horizontal resizing to use the whole
-**  browser width is fairly easy to arrange with css, resizing an element to use
-**  the whole vertical space (or to force a middle div to consume the bulk of the browser
-**  window size) is tricky, and the consensus seems to be that Javascript is
-**  the only right way to do it.
-**--------------------------------------------------------------------------*/
-function resize_helper(sc)
+function resize_helper(sc, force)
 {
-    var screen = document.getElementById(sc.screen_id);
-    var scale = window.devicePixelRatio || 1;
-    var w = Math.floor(screen.clientWidth * scale);
+    if (!sc)
+        return;
 
-    var h = Math.floor(screen.clientHeight * scale);
+    sc.spice_resize_timer = undefined;
 
-    if (w < 8 || h < 8)
+    if (sc.auto_resize === false)
+        return;
+
+    var container = document.getElementById('spice-area') || document.getElementById(sc.screen_id);
+    if (!container)
+        return;
+
+    var scale = sc.hidpi_resize ? (window.devicePixelRatio || 1) : 1;
+    var w = Math.floor(container.clientWidth * scale);
+    var h = Math.floor(container.clientHeight * scale);
+
+    if (w < 320 || h < 240)
         return;
 
     /* SPICE monitor dimensions are aligned to eight pixels. */
-    if (h % 8 > 0)
-        h -= (h % 8);
+    w -= (w % 8);
+    h -= (h % 8);
 
-    if (w % 8 > 0)
-        w -= (w % 8);
+    if (!sc.agent_connected)
+        return;
 
+    var canvas = document.querySelector('#' + sc.screen_id + ' canvas');
+    if (!force && sc.last_requested_size &&
+        sc.last_requested_size.w === w && sc.last_requested_size.h === h &&
+        canvas && canvas.width === w && canvas.height === h)
+    {
+        return;
+    }
 
-    if (sc.agent_connected)
-        sc.resize_window(0, w, h, 32, 0, 0);
-    sc.spice_resize_timer = undefined;
+    sc.last_requested_size = { w: w, h: h };
+    sc.resize_window(0, w, h, 32, 0, 0);
 }
 
 function handle_resize(e)
@@ -59,7 +63,7 @@ function handle_resize(e)
     var sc = window.spice_connection;
 
     /* The listener can outlive the connection it was registered for. */
-    if (!sc)
+    if (!sc || sc.auto_resize === false)
         return;
 
     if (sc.spice_resize_timer)
@@ -68,7 +72,7 @@ function handle_resize(e)
         sc.spice_resize_timer = undefined;
     }
 
-    sc.spice_resize_timer = window.setTimeout(resize_helper, 200, sc);
+    sc.spice_resize_timer = window.setTimeout(resize_helper, 180, sc, false);
 }
 
 export {

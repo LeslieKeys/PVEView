@@ -39,8 +39,8 @@ Download the matching disk image from [GitHub Releases](https://github.com/Lesli
 
 | Mac | Installer |
 | --- | --- |
-| Apple silicon (M1/M2/M3/M4) | `PVEView-1.0.3-macOS-arm64.dmg` |
-| Intel | `PVEView-1.0.3-macOS-x86_64.dmg` |
+| Apple silicon (M1/M2/M3/M4) | `PVEView-1.0.4-macOS-arm64.dmg` |
+| Intel | `PVEView-1.0.4-macOS-x86_64.dmg` |
 
 Open the DMG and drag **PVEView** to **Applications**. Launch the app and choose **设为 .vv 默认应用** to associate connection files with PVEView. Then open a current `.vv` file from Proxmox or the browser's download list.
 
@@ -77,7 +77,7 @@ Build both architecture-specific DMGs and verify their checksums:
 shasum -a 256 -c dist/SHA256SUMS.txt
 ```
 
-The release script creates `dist/PVEView-1.0.3-macOS-arm64.dmg`, `dist/PVEView-1.0.3-macOS-x86_64.dmg`, and `dist/SHA256SUMS.txt`. Override the release version with `PVEVIEW_VERSION=1.0.4 ./scripts/build-release.sh`. The script builds pinned Swift dependencies, and creates a local Python `venv` with `ds-store` and `mac-alias` for Finder window layout.
+The release script creates `dist/PVEView-1.0.4-macOS-arm64.dmg`, `dist/PVEView-1.0.4-macOS-x86_64.dmg`, and `dist/SHA256SUMS.txt`. Override the release version with `PVEVIEW_VERSION=1.0.5 ./scripts/build-release.sh`. The script builds pinned Swift dependencies, and creates a local Python `venv` with `ds-store` and `mac-alias` for Finder window layout.
 
 For Developer ID signing and notarization, set `DEVELOPER_ID_APPLICATION` to a Developer ID Application identity and `NOTARY_PROFILE` to a `notarytool` Keychain profile.
 

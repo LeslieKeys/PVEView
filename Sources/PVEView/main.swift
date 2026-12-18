@@ -93,6 +93,8 @@ final class AppModel: ObservableObject {
         static let autoFolderSharing = "autoFolderSharingEnabled"
         static let sharedFolderPath = "sharedFolderPath"
         static let sharedFolderReadOnly = "sharedFolderReadOnly"
+        static let autoResize = "autoResizeEnabled"
+        static let hidpiResize = "hidpiResizeEnabled"
     }
 
     @Published var connection: VVConnection?
@@ -120,6 +122,16 @@ final class AppModel: ObservableObject {
         didSet {
             UserDefaults.standard.set(sharedFolderReadOnly, forKey: DefaultsKey.sharedFolderReadOnly)
             syncSharedFolderConfig()
+        }
+    }
+    @Published var autoResizeEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(autoResizeEnabled, forKey: DefaultsKey.autoResize)
+        }
+    }
+    @Published var hidpiResizeEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(hidpiResizeEnabled, forKey: DefaultsKey.hidpiResize)
         }
     }
     @Published var webdavStatusText = "未检测到共享通道"
@@ -159,6 +171,12 @@ final class AppModel: ObservableObject {
         }
 
         self.sharedFolderReadOnly = defaults.bool(forKey: DefaultsKey.sharedFolderReadOnly)
+        if defaults.object(forKey: DefaultsKey.autoResize) == nil {
+            self.autoResizeEnabled = true
+        } else {
+            self.autoResizeEnabled = defaults.bool(forKey: DefaultsKey.autoResize)
+        }
+        self.hidpiResizeEnabled = defaults.bool(forKey: DefaultsKey.hidpiResize)
 
         refreshDefaultVVHandler()
         workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -443,6 +461,8 @@ struct PVEViewApp: App {
                         bridge: model.bridge,
                         status: model.connectionStatus,
                         autoFolderSharingEnabled: $model.autoFolderSharingEnabled,
+                        autoResizeEnabled: $model.autoResizeEnabled,
+                        hidpiResizeEnabled: $model.hidpiResizeEnabled,
                         sharedFolderURL: model.sharedFolderURL,
                         webdavStatusText: model.webdavStatusText,
                         webdavActive: model.webdavActive,
@@ -464,7 +484,8 @@ struct PVEViewApp: App {
                 .onAppear { appDelegate.model = model }
                 .onAppear { model.refreshDefaultVVHandler() }
         }
-        .windowResizability(.contentSize)
+        .defaultSize(width: 1180, height: 760)
+        .windowResizability(.contentMinSize)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("打开 .vv 文件…", action: chooseFile)
@@ -476,6 +497,10 @@ struct PVEViewApp: App {
                 }
                 .keyboardShortcut("`", modifiers: [.command, .shift])
                 .disabled(!model.showClient)
+                Divider()
+                Toggle("自适应窗口分辨率", isOn: $model.autoResizeEnabled)
+                Toggle("Retina 高清分辨率 (2x)", isOn: $model.hidpiResizeEnabled)
+                    .disabled(!model.autoResizeEnabled)
                 Divider()
                 Toggle("自动共享文件夹", isOn: $model.autoFolderSharingEnabled)
                 Button("选择共享文件夹…") {
@@ -654,6 +679,8 @@ struct SpiceClientView: View {
     let bridge: SpiceProxyBridge?
     let status: String
     @Binding var autoFolderSharingEnabled: Bool
+    @Binding var autoResizeEnabled: Bool
+    @Binding var hidpiResizeEnabled: Bool
     let sharedFolderURL: URL
     let webdavStatusText: String
     let webdavActive: Bool
@@ -726,6 +753,8 @@ struct SpiceClientView: View {
                 bridge: bridge,
                 status: status,
                 webdavEnabled: autoFolderSharingEnabled,
+                autoResizeEnabled: autoResizeEnabled,
+                hidpiResizeEnabled: hidpiResizeEnabled,
                 onConnected: onConnected,
                 onWebDAVStatus: onWebDAVStatus
             )
@@ -741,6 +770,8 @@ struct SpiceWebView: NSViewRepresentable {
     let bridge: SpiceProxyBridge?
     let status: String
     let webdavEnabled: Bool
+    let autoResizeEnabled: Bool
+    let hidpiResizeEnabled: Bool
     let onConnected: () -> Void
     let onWebDAVStatus: ([String: Any]) -> Void
 
@@ -753,6 +784,8 @@ struct SpiceWebView: NSViewRepresentable {
             bridge: bridge,
             status: status,
             webdavEnabled: webdavEnabled,
+            autoResizeEnabled: autoResizeEnabled,
+            hidpiResizeEnabled: hidpiResizeEnabled,
             onConnected: onConnected,
             onWebDAVStatus: onWebDAVStatus
         )
@@ -790,6 +823,12 @@ struct SpiceWebView: NSViewRepresentable {
             context.coordinator.webdavEnabled = webdavEnabled
             context.coordinator.updateWebDAVEnabled()
         }
+        if context.coordinator.autoResizeEnabled != autoResizeEnabled ||
+            context.coordinator.hidpiResizeEnabled != hidpiResizeEnabled {
+            context.coordinator.autoResizeEnabled = autoResizeEnabled
+            context.coordinator.hidpiResizeEnabled = hidpiResizeEnabled
+            context.coordinator.updateDisplayOptions()
+        }
         if context.coordinator.consoleToggleRequest != consoleToggleRequest {
             context.coordinator.consoleToggleRequest = consoleToggleRequest
             context.coordinator.toggleConsole()
@@ -810,6 +849,8 @@ struct SpiceWebView: NSViewRepresentable {
         var bridge: SpiceProxyBridge?
         var status: String
         var webdavEnabled: Bool
+        var autoResizeEnabled: Bool
+        var hidpiResizeEnabled: Bool
         var onConnected: () -> Void
         var onWebDAVStatus: ([String: Any]) -> Void
         private var isReady = false
@@ -818,7 +859,8 @@ struct SpiceWebView: NSViewRepresentable {
 
         init(websocketURL: String, password: String, consoleToggleRequest: Int,
              connectionFileURL: URL, bridge: SpiceProxyBridge?, status: String,
-             webdavEnabled: Bool, onConnected: @escaping () -> Void,
+             webdavEnabled: Bool, autoResizeEnabled: Bool, hidpiResizeEnabled: Bool,
+             onConnected: @escaping () -> Void,
              onWebDAVStatus: @escaping ([String: Any]) -> Void) {
             self.websocketURL = websocketURL
             self.password = password
@@ -827,6 +869,8 @@ struct SpiceWebView: NSViewRepresentable {
             self.bridge = bridge
             self.status = status
             self.webdavEnabled = webdavEnabled
+            self.autoResizeEnabled = autoResizeEnabled
+            self.hidpiResizeEnabled = hidpiResizeEnabled
             self.onConnected = onConnected
             self.onWebDAVStatus = onWebDAVStatus
             super.init()
@@ -876,7 +920,7 @@ struct SpiceWebView: NSViewRepresentable {
 
         func configureWhenReady() {
             guard isReady, let webView,
-                  let data = try? JSONSerialization.data(withJSONObject: [websocketURL, password, webdavEnabled]),
+                  let data = try? JSONSerialization.data(withJSONObject: [websocketURL, password, webdavEnabled, autoResizeEnabled, hidpiResizeEnabled]),
                   let json = String(data: data, encoding: .utf8) else { return }
             webView.evaluateJavaScript("window.__pveviewConfig = \(json); if (window.configureSpice) window.configureSpice(\(json));")
         }
@@ -884,6 +928,11 @@ struct SpiceWebView: NSViewRepresentable {
         func updateWebDAVEnabled() {
             guard isReady, let webView else { return }
             webView.evaluateJavaScript("window.setWebDAVEnabled && window.setWebDAVEnabled(\(webdavEnabled ? "true" : "false"));")
+        }
+
+        func updateDisplayOptions() {
+            guard isReady, let webView else { return }
+            webView.evaluateJavaScript("window.setDisplayOptions && window.setDisplayOptions(\(autoResizeEnabled ? "true" : "false"), \(hidpiResizeEnabled ? "true" : "false"));")
         }
 
         private func checkHostClipboard() {

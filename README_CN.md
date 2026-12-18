@@ -39,8 +39,8 @@ PVEView 可以直接打开从 Proxmox VE 下载的 SPICE `.vv` 连接文件，�
 
 | Mac 类型 | 安装包 |
 | --- | --- |
-| Apple 芯片（M1/M2/M3/M4） | `PVEView-1.0.3-macOS-arm64.dmg` |
-| Intel | `PVEView-1.0.3-macOS-x86_64.dmg` |
+| Apple 芯片（M1/M2/M3/M4） | `PVEView-1.0.4-macOS-arm64.dmg` |
+| Intel | `PVEView-1.0.4-macOS-x86_64.dmg` |
 
 打开 DMG，将 **PVEView** 拖到「应用程序」文件夹。首次启动后，在应用中选择「**设为 .vv 默认应用**」，即可关联连接文件。随后从 Proxmox 或浏览器下载列表打开最新的 `.vv` 文件。
 
@@ -77,7 +77,7 @@ open dist/PVEView.app
 shasum -a 256 -c dist/SHA256SUMS.txt
 ```
 
-打包脚本会生成 `dist/PVEView-1.0.3-macOS-arm64.dmg`、`dist/PVEView-1.0.3-macOS-x86_64.dmg` 和 `dist/SHA256SUMS.txt`。可通过 `PVEVIEW_VERSION=1.0.4 ./scripts/build-release.sh` 指定其他版本。脚本按 `Package.resolved` 构建 Swift 依赖，并创建本地 Python 虚拟环境安装 `ds-store` 与 `mac-alias`，用于设置 Finder 安装窗口布局。
+打包脚本会生成 `dist/PVEView-1.0.4-macOS-arm64.dmg`、`dist/PVEView-1.0.4-macOS-x86_64.dmg` 和 `dist/SHA256SUMS.txt`。可通过 `PVEVIEW_VERSION=1.0.5 ./scripts/build-release.sh` 指定其他版本。脚本按 `Package.resolved` 构建 Swift 依赖，并创建本地 Python 虚拟环境安装 `ds-store` 与 `mac-alias`，用于设置 Finder 安装窗口布局。
 
 如需 Developer ID 签名和公证，请设置 `DEVELOPER_ID_APPLICATION` 为 Developer ID Application 身份，并将 `NOTARY_PROFILE` 设为 `notarytool` 的钥匙串配置名称。
 
