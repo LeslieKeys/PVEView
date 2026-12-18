@@ -32,6 +32,9 @@ struct VVConnection: Identifiable {
         sections["virt-viewer"]?["ca"]?.replacingOccurrences(of: "\\n", with: "\n")
     }
     var hostSubject: String? { sections["virt-viewer"]?["host-subject"] }
+    var shouldDeleteFile: Bool {
+        sections["virt-viewer"]?["delete-this-file"] != "0"
+    }
 
     static func load(from url: URL) throws -> VVConnection {
         let contents = try String(contentsOf: url, encoding: .utf8)
@@ -86,6 +89,12 @@ enum VVError: LocalizedError {
 
 @MainActor
 final class AppModel: ObservableObject {
+    private enum DefaultsKey {
+        static let autoFolderSharing = "autoFolderSharingEnabled"
+        static let sharedFolderPath = "sharedFolderPath"
+        static let sharedFolderReadOnly = "sharedFolderReadOnly"
+    }
+
     @Published var connection: VVConnection?
     @Published var errorMessage: String?
     @Published var isLaunching = false
@@ -95,11 +104,62 @@ final class AppModel: ObservableObject {
     @Published var defaultAppMessage: String?
     @Published var isDefaultVVHandler = false
     @Published var consoleToggleRequest = 0
+    @Published var autoFolderSharingEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(autoFolderSharingEnabled, forKey: DefaultsKey.autoFolderSharing)
+            syncSharedFolderConfig()
+        }
+    }
+    @Published var sharedFolderURL: URL {
+        didSet {
+            UserDefaults.standard.set(sharedFolderURL.path, forKey: DefaultsKey.sharedFolderPath)
+            syncSharedFolderConfig()
+        }
+    }
+    @Published var sharedFolderReadOnly: Bool {
+        didSet {
+            UserDefaults.standard.set(sharedFolderReadOnly, forKey: DefaultsKey.sharedFolderReadOnly)
+            syncSharedFolderConfig()
+        }
+    }
+    @Published var webdavStatusText = "未检测到共享通道"
+    @Published var webdavActive = false
+    @Published var vvDeletionError: String?
     fileprivate var bridge: SpiceProxyBridge?
     private var lastOpenedFile: URL?
+    private var deletedConnectionFileURL: URL?
     private var workspaceObserver: NSObjectProtocol?
 
+    var sharedFolderConfig: SharedFolderConfiguration {
+        SharedFolderConfiguration(
+            directoryURL: sharedFolderURL,
+            enabled: autoFolderSharingEnabled,
+            readOnly: sharedFolderReadOnly
+        )
+    }
+
     init() {
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: DefaultsKey.autoFolderSharing) == nil {
+            self.autoFolderSharingEnabled = true
+        } else {
+            self.autoFolderSharingEnabled = defaults.bool(forKey: DefaultsKey.autoFolderSharing)
+        }
+
+        let defaultFolder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Public")
+        if let savedPath = defaults.string(forKey: DefaultsKey.sharedFolderPath), !savedPath.isEmpty {
+            let savedURL = URL(fileURLWithPath: savedPath).standardizedFileURL
+            if FileManager.default.fileExists(atPath: savedURL.path) {
+                self.sharedFolderURL = savedURL
+            } else {
+                self.sharedFolderURL = defaultFolder
+            }
+        } else {
+            self.sharedFolderURL = defaultFolder
+        }
+
+        self.sharedFolderReadOnly = defaults.bool(forKey: DefaultsKey.sharedFolderReadOnly)
+
         refreshDefaultVVHandler()
         workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification,
@@ -127,8 +187,12 @@ final class AppModel: ObservableObject {
             bridge = nil
             showClient = false
             isLaunching = false
+            vvDeletionError = nil
+            webdavActive = false
+            webdavStatusText = autoFolderSharingEnabled ? "等待共享通道…" : "文件夹共享已关闭"
             connection = try VVConnection.load(from: url)
             lastOpenedFile = standardizedURL
+            deletedConnectionFileURL = nil
             errorMessage = nil
             if connectImmediately {
                 launch()
@@ -142,7 +206,8 @@ final class AppModel: ObservableObject {
         guard let connection, !isLaunching else { return }
         isLaunching = true
         do {
-            let bridge = try SpiceProxyBridge(connection: connection)
+            ensureSharedFolderExistsIfDefault()
+            let bridge = try SpiceProxyBridge(connection: connection, sharedFolderConfig: sharedFolderConfig)
             self.bridge = bridge
             connectionStatus = "等待 SPICE 客户端连接…"
             bridge.onStatus = { [weak self] status in
@@ -202,6 +267,101 @@ final class AppModel: ObservableObject {
 
     func toggleConsole() {
         consoleToggleRequest += 1
+    }
+
+    func chooseSharedFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = sharedFolderURL
+        panel.prompt = "选择共享目录"
+        if panel.runModal() == .OK, let url = panel.url {
+            sharedFolderURL = url.standardizedFileURL
+        }
+    }
+
+    func handleSpiceConnected() {
+        guard let connection else { return }
+        deleteConnectionFile(connection.fileURL, shouldDelete: connection.shouldDeleteFile)
+    }
+
+    func retryDeleteConnectionFile() {
+        guard let connection else { return }
+        deletedConnectionFileURL = nil
+        deleteConnectionFile(connection.fileURL, shouldDelete: true)
+    }
+
+    func deleteConnectionFile(_ url: URL, shouldDelete: Bool) {
+        guard shouldDelete else { return }
+        let standardized = url.standardizedFileURL
+        guard deletedConnectionFileURL != standardized else { return }
+
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: standardized.path) {
+            deletedConnectionFileURL = standardized
+            vvDeletionError = nil
+            return
+        }
+
+        let accessed = standardized.startAccessingSecurityScopedResource()
+        defer {
+            if accessed { standardized.stopAccessingSecurityScopedResource() }
+        }
+
+        do {
+            try fm.removeItem(at: standardized)
+            deletedConnectionFileURL = standardized
+            vvDeletionError = nil
+        } catch let removeError {
+            do {
+                try fm.trashItem(at: standardized, resultingItemURL: nil)
+                deletedConnectionFileURL = standardized
+                vvDeletionError = nil
+            } catch {
+                vvDeletionError = "未能删除 \(standardized.lastPathComponent)：\(removeError.localizedDescription)"
+            }
+        }
+    }
+
+    func updateWebDAVStatus(_ info: [String: Any]) {
+        let state = (info["state"] as? String) ?? ""
+        let detail = (info["detail"] as? String) ?? ""
+        switch state {
+        case "active":
+            webdavActive = true
+            webdavStatusText = "已共享：\(sharedFolderURL.lastPathComponent)"
+        case "waiting":
+            webdavActive = false
+            webdavStatusText = "共享就绪（等待虚拟机挂载）"
+        case "disabled":
+            webdavActive = false
+            webdavStatusText = "文件夹共享已暂停"
+        case "error":
+            webdavActive = false
+            webdavStatusText = detail.isEmpty ? "文件夹共享异常" : detail
+        default:
+            break
+        }
+    }
+
+    private func syncSharedFolderConfig() {
+        bridge?.sharedFolderConfig = sharedFolderConfig
+        if !autoFolderSharingEnabled {
+            webdavActive = false
+            webdavStatusText = "文件夹共享已关闭"
+        } else if webdavActive {
+            webdavStatusText = "已共享：\(sharedFolderURL.lastPathComponent)"
+        }
+    }
+
+    private func ensureSharedFolderExistsIfDefault() {
+        let defaultFolder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Public")
+        if sharedFolderURL.standardizedFileURL == defaultFolder.standardizedFileURL,
+           !FileManager.default.fileExists(atPath: defaultFolder.path) {
+            try? FileManager.default.createDirectory(at: defaultFolder, withIntermediateDirectories: true)
+        }
     }
 
     func quit() {
@@ -275,12 +435,23 @@ struct PVEViewApp: App {
             Group {
                 if model.showClient, let connection = model.connection {
                     SpiceClientView(
+                        title: connection.title,
                         websocketURL: model.websocketURL,
                         password: connection.sections["virt-viewer"]?["password"] ?? "",
                         consoleToggleRequest: model.consoleToggleRequest,
                         connectionFileURL: connection.fileURL,
                         bridge: model.bridge,
                         status: model.connectionStatus,
+                        autoFolderSharingEnabled: $model.autoFolderSharingEnabled,
+                        sharedFolderURL: model.sharedFolderURL,
+                        webdavStatusText: model.webdavStatusText,
+                        webdavActive: model.webdavActive,
+                        vvDeletionError: model.vvDeletionError,
+                        onChooseSharedFolder: { model.chooseSharedFolder() },
+                        onConnected: { model.handleSpiceConnected() },
+                        onWebDAVStatus: { model.updateWebDAVStatus($0) },
+                        onRetryDeleteVV: { model.retryDeleteConnectionFile() },
+                        onDismissVVError: { model.vvDeletionError = nil },
                         onClose: {
                             model.quit()
                         }
@@ -305,6 +476,11 @@ struct PVEViewApp: App {
                 }
                 .keyboardShortcut("`", modifiers: [.command, .shift])
                 .disabled(!model.showClient)
+                Divider()
+                Toggle("自动共享文件夹", isOn: $model.autoFolderSharingEnabled)
+                Button("选择共享文件夹…") {
+                    model.chooseSharedFolder()
+                }
             }
         }
     }
@@ -353,6 +529,26 @@ struct ContentView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .multilineTextAlignment(.center)
             }
+
+            HStack(spacing: 10) {
+                Toggle("自动共享文件夹", isOn: $model.autoFolderSharingEnabled)
+                    .toggleStyle(.checkbox)
+                Spacer()
+                Label(model.sharedFolderURL.lastPathComponent, systemImage: "folder")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .help(model.sharedFolderURL.path)
+                Button("更改…") {
+                    model.chooseSharedFolder()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Color(nsColor: .controlBackgroundColor))
+            .clipShape(RoundedRectangle(cornerRadius: 10))
 
             HStack(spacing: 10) {
                 Button("选择 .vv 文件…", action: chooseFile)
@@ -450,31 +646,88 @@ struct ContentView: View {
 }
 
 struct SpiceClientView: View {
+    let title: String
     let websocketURL: String
     let password: String
     let consoleToggleRequest: Int
     let connectionFileURL: URL
     let bridge: SpiceProxyBridge?
     let status: String
+    @Binding var autoFolderSharingEnabled: Bool
+    let sharedFolderURL: URL
+    let webdavStatusText: String
+    let webdavActive: Bool
+    let vvDeletionError: String?
+    let onChooseSharedFolder: () -> Void
+    let onConnected: () -> Void
+    let onWebDAVStatus: ([String: Any]) -> Void
+    let onRetryDeleteVV: () -> Void
+    let onDismissVVError: () -> Void
     let onClose: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
+            HStack(spacing: 10) {
                 Button("返回") { onClose() }
                     .buttonStyle(.borderless)
-                Text("SPICE 桌面").font(.headline)
+                Text(title).font(.headline).lineLimit(1)
                 Spacer()
-                Text(websocketURL).font(.caption).foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(webdavActive ? Color.green : (autoFolderSharingEnabled ? Color.orange : Color.secondary.opacity(0.4)))
+                        .frame(width: 7, height: 7)
+                    Button {
+                        onChooseSharedFolder()
+                    } label: {
+                        Label(sharedFolderURL.lastPathComponent, systemImage: "folder")
+                            .font(.caption)
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("\(webdavStatusText)\n目录：\(sharedFolderURL.path)")
+                    Toggle("共享", isOn: $autoFolderSharingEnabled)
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                        .help("自动启用 SPICE 文件夹共享 (WebDAV)")
+                }
             }
-            .padding(12)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+
+            if let vvDeletionError {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    Text(vvDeletionError)
+                        .font(.caption)
+                        .lineLimit(2)
+                    Spacer()
+                    Button("重试删除", action: onRetryDeleteVV)
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    Button {
+                        onDismissVVError()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption2)
+                    }
+                    .buttonStyle(.borderless)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color.orange.opacity(0.14))
+            }
+
             SpiceWebView(
                 websocketURL: websocketURL,
                 password: password,
                 consoleToggleRequest: consoleToggleRequest,
                 connectionFileURL: connectionFileURL,
                 bridge: bridge,
-                status: status
+                status: status,
+                webdavEnabled: autoFolderSharingEnabled,
+                onConnected: onConnected,
+                onWebDAVStatus: onWebDAVStatus
             )
         }
     }
@@ -487,6 +740,9 @@ struct SpiceWebView: NSViewRepresentable {
     let connectionFileURL: URL
     let bridge: SpiceProxyBridge?
     let status: String
+    let webdavEnabled: Bool
+    let onConnected: () -> Void
+    let onWebDAVStatus: ([String: Any]) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
@@ -495,7 +751,10 @@ struct SpiceWebView: NSViewRepresentable {
             consoleToggleRequest: consoleToggleRequest,
             connectionFileURL: connectionFileURL,
             bridge: bridge,
-            status: status
+            status: status,
+            webdavEnabled: webdavEnabled,
+            onConnected: onConnected,
+            onWebDAVStatus: onWebDAVStatus
         )
     }
 
@@ -507,6 +766,7 @@ struct SpiceWebView: NSViewRepresentable {
         configuration.userContentController.add(context.coordinator, name: "pveviewClipboardRead")
         configuration.userContentController.add(context.coordinator, name: "pveviewClipboardWrite")
         configuration.userContentController.add(context.coordinator, name: "pveviewConnected")
+        configuration.userContentController.add(context.coordinator, name: "pveviewWebDAVStatus")
         let pendingConfig = "window.__pveviewConfig = null; window.addEventListener('error', event => window.webkit.messageHandlers.pveviewLog.postMessage(event.message)); window.addEventListener('unhandledrejection', event => window.webkit.messageHandlers.pveviewLog.postMessage(String(event.reason)));"
         configuration.userContentController.addUserScript(
             WKUserScript(source: pendingConfig, injectionTime: .atDocumentStart, forMainFrameOnly: true)
@@ -524,6 +784,12 @@ struct SpiceWebView: NSViewRepresentable {
         context.coordinator.status = status
         context.coordinator.connectionFileURL = connectionFileURL
         context.coordinator.bridge = bridge
+        context.coordinator.onConnected = onConnected
+        context.coordinator.onWebDAVStatus = onWebDAVStatus
+        if context.coordinator.webdavEnabled != webdavEnabled {
+            context.coordinator.webdavEnabled = webdavEnabled
+            context.coordinator.updateWebDAVEnabled()
+        }
         if context.coordinator.consoleToggleRequest != consoleToggleRequest {
             context.coordinator.consoleToggleRequest = consoleToggleRequest
             context.coordinator.toggleConsole()
@@ -543,19 +809,26 @@ struct SpiceWebView: NSViewRepresentable {
         var connectionFileURL: URL
         var bridge: SpiceProxyBridge?
         var status: String
+        var webdavEnabled: Bool
+        var onConnected: () -> Void
+        var onWebDAVStatus: ([String: Any]) -> Void
         private var isReady = false
-        private var didDeleteConnectionFile = false
         private var pasteboardTimer: Timer?
         private var lastPasteboardChangeCount = NSPasteboard.general.changeCount
 
         init(websocketURL: String, password: String, consoleToggleRequest: Int,
-             connectionFileURL: URL, bridge: SpiceProxyBridge?, status: String) {
+             connectionFileURL: URL, bridge: SpiceProxyBridge?, status: String,
+             webdavEnabled: Bool, onConnected: @escaping () -> Void,
+             onWebDAVStatus: @escaping ([String: Any]) -> Void) {
             self.websocketURL = websocketURL
             self.password = password
             self.consoleToggleRequest = consoleToggleRequest
             self.connectionFileURL = connectionFileURL
             self.bridge = bridge
             self.status = status
+            self.webdavEnabled = webdavEnabled
+            self.onConnected = onConnected
+            self.onWebDAVStatus = onWebDAVStatus
             super.init()
         }
 
@@ -587,13 +860,14 @@ struct SpiceWebView: NSViewRepresentable {
                 NSPasteboard.general.setString(text, forType: .string)
                 lastPasteboardChangeCount = NSPasteboard.general.changeCount
             case "pveviewConnected":
-                guard !didDeleteConnectionFile else { return }
-                didDeleteConnectionFile = true
-                do {
-                    try FileManager.default.removeItem(at: connectionFileURL)
-                    webView?.evaluateJavaScript("window.setStatus && window.setStatus('SPICE 桌面已就绪；本次 .vv 文件已删除', true);")
-                } catch {
-                    webView?.evaluateJavaScript("window.setStatus && window.setStatus(\(Self.json("SPICE 桌面已连接，但删除 .vv 文件失败：\(error.localizedDescription)")), true);")
+                Task { @MainActor in
+                    self.onConnected()
+                }
+            case "pveviewWebDAVStatus":
+                if let info = message.body as? [String: Any] {
+                    Task { @MainActor in
+                        self.onWebDAVStatus(info)
+                    }
                 }
             default:
                 webView?.evaluateJavaScript("document.getElementById('status').textContent = \(Self.json("客户端脚本错误：\(message.body)"));")
@@ -602,9 +876,14 @@ struct SpiceWebView: NSViewRepresentable {
 
         func configureWhenReady() {
             guard isReady, let webView,
-                  let data = try? JSONSerialization.data(withJSONObject: [websocketURL, password]),
+                  let data = try? JSONSerialization.data(withJSONObject: [websocketURL, password, webdavEnabled]),
                   let json = String(data: data, encoding: .utf8) else { return }
             webView.evaluateJavaScript("window.__pveviewConfig = \(json); if (window.configureSpice) window.configureSpice(\(json));")
+        }
+
+        func updateWebDAVEnabled() {
+            guard isReady, let webView else { return }
+            webView.evaluateJavaScript("window.setWebDAVEnabled && window.setWebDAVEnabled(\(webdavEnabled ? "true" : "false"));")
         }
 
         private func checkHostClipboard() {

@@ -23,14 +23,15 @@ Open a `.vv` file from Finder, the browser download list, or the app. Once the r
 
 ## 🚀 Features
 
-- **Direct `.vv` connections** — Open, drag and drop, or set PVEView as the default `.vv` handler.
+- **Direct `.vv` connections & auto-cleanup** — Open, drag and drop, or set PVEView as the default `.vv` handler. Automatically deletes the `.vv` connection file once the SPICE session authenticates (falling back to Trash and displaying a retry banner if macOS blocks removal).
+- **Automatic SPICE Folder Sharing (WebDAV)** — Built-in native RFC 4918 WebDAV server bridged over the SPICE WebDAV channel (`org.spice-space.webdav.0`). Automatically shares your chosen macOS folder (default `~/Public`) with Windows (`spice-webdavd` / Proxmox SPICE Guest Tools) and Linux guests, with live toggle and folder picker in the window toolbar and menu bar.
 - **Native clipboard synchronization** — Share plain text in both directions between the macOS pasteboard and the guest clipboard through the SPICE Agent channel. The initial host clipboard is sent when the Agent becomes ready; later host changes and guest updates are synchronized while connected.
 - **Verified TLS connection** — Validate the PVE proxy's server certificate using the CA and host identity in the connection file.
 - **Desktop integration** — Keyboard and mouse input, audio playback, Retina-aware display, and guest resolution adjustment.
 - **Guest file transfer** — Send selected files to a supported guest through the SPICE Agent.
 - **DMG installers** — Separate native Apple silicon (`arm64`) and Intel (`x86_64`) builds with a drag-to-Applications installer.
 
-Clipboard, file transfer, and dynamic resolution need a compatible SPICE Agent in the guest. Selected-file transfer is a separate, one-way SPICE Agent feature.
+Clipboard, file transfer, and dynamic resolution need a compatible SPICE Agent in the guest. Folder sharing requires enabling **Folder sharing** under Proxmox VE VM **Options → SPICE Enhancements** and running `spice-webdavd` inside the guest (included in Proxmox/SPICE Guest Tools for Windows).
 
 ## 📦 Installation
 
@@ -38,8 +39,8 @@ Download the matching disk image from [GitHub Releases](https://github.com/Lesli
 
 | Mac | Installer |
 | --- | --- |
-| Apple silicon (M1/M2/M3/M4) | `PVEView-1.0.2-macOS-arm64.dmg` |
-| Intel | `PVEView-1.0.2-macOS-x86_64.dmg` |
+| Apple silicon (M1/M2/M3/M4) | `PVEView-1.0.3-macOS-arm64.dmg` |
+| Intel | `PVEView-1.0.3-macOS-x86_64.dmg` |
 
 Open the DMG and drag **PVEView** to **Applications**. Launch the app and choose **设为 .vv 默认应用** to associate connection files with PVEView. Then open a current `.vv` file from Proxmox or the browser's download list.
 
@@ -76,7 +77,7 @@ Build both architecture-specific DMGs and verify their checksums:
 shasum -a 256 -c dist/SHA256SUMS.txt
 ```
 
-The release script creates `dist/PVEView-1.0.2-macOS-arm64.dmg`, `dist/PVEView-1.0.2-macOS-x86_64.dmg`, and `dist/SHA256SUMS.txt`. Override the release version with `PVEVIEW_VERSION=1.0.3 ./scripts/build-release.sh`. The script builds pinned Swift dependencies, and creates a local Python `venv` with `ds-store` and `mac-alias` for Finder window layout.
+The release script creates `dist/PVEView-1.0.3-macOS-arm64.dmg`, `dist/PVEView-1.0.3-macOS-x86_64.dmg`, and `dist/SHA256SUMS.txt`. Override the release version with `PVEVIEW_VERSION=1.0.4 ./scripts/build-release.sh`. The script builds pinned Swift dependencies, and creates a local Python `venv` with `ds-store` and `mac-alias` for Finder window layout.
 
 For Developer ID signing and notarization, set `DEVELOPER_ID_APPLICATION` to a Developer ID Application identity and `NOTARY_PROFILE` to a `notarytool` Keychain profile.
 

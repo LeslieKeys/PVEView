@@ -12,14 +12,30 @@ final class SpiceProxyBridge {
     private var server: Channel?
     private let tlsContext: NIOSSLContext
     private let accessToken = UUID().uuidString.lowercased()
+    private let sharedFolderLock = NSLock()
+    private var _sharedFolderConfig: SharedFolderConfiguration
     var onStatus: ((String) -> Void)?
+
+    var sharedFolderConfig: SharedFolderConfiguration {
+        get {
+            sharedFolderLock.lock()
+            defer { sharedFolderLock.unlock() }
+            return _sharedFolderConfig
+        }
+        set {
+            sharedFolderLock.lock()
+            _sharedFolderConfig = newValue
+            sharedFolderLock.unlock()
+        }
+    }
 
     fileprivate func report(_ status: String) {
         onStatus?(status)
     }
 
-    init(connection: VVConnection) throws {
+    init(connection: VVConnection, sharedFolderConfig: SharedFolderConfiguration) throws {
         self.connection = connection
+        self._sharedFolderConfig = sharedFolderConfig
         guard let proxyString = connection.proxy,
               let proxyURL = URLComponents(string: proxyString),
               let proxyHost = proxyURL.host,
@@ -50,15 +66,20 @@ final class SpiceProxyBridge {
             shouldUpgrade: { channel, request in
                 let origin = request.headers.first(name: "Origin")
                 let isLocalOrigin = origin == nil || origin == "null" || origin == "pveview://app"
-                guard request.uri == "/\(self.accessToken)", isLocalOrigin else {
+                let isSpiceURI = request.uri == "/\(self.accessToken)"
+                let isWebDAVURI = request.uri == "/\(self.accessToken)/webdav"
+                guard (isSpiceURI || isWebDAVURI), isLocalOrigin else {
                     return channel.eventLoop.makeFailedFuture(HTTPError.invalidOrigin)
                 }
                 var responseHeaders = HTTPHeaders()
                 responseHeaders.add(name: "Sec-WebSocket-Protocol", value: "binary")
                 return channel.eventLoop.makeSucceededFuture(responseHeaders)
             },
-            upgradePipelineHandler: { channel, _ in
-                channel.pipeline.addHandler(SpiceWebSocketHandler(owner: self))
+            upgradePipelineHandler: { channel, request in
+                if request.uri == "/\(self.accessToken)/webdav" {
+                    return channel.pipeline.addHandler(WebDAVMuxWebSocketHandler(owner: self))
+                }
+                return channel.pipeline.addHandler(SpiceWebSocketHandler(owner: self))
             }
         )
         let configuration = NIOHTTPServerUpgradeConfiguration(
@@ -305,6 +326,62 @@ private final class UpstreamSpiceHandler: ChannelInboundHandler {
     }
 
     func channelInactive(context: ChannelHandlerContext) {
+        context.close(promise: nil)
+    }
+}
+
+private final class WebDAVMuxWebSocketHandler: ChannelInboundHandler {
+    typealias InboundIn = WebSocketFrame
+    private unowned let owner: SpiceProxyBridge
+    private var session: SpiceWebDAVMuxSession?
+
+    init(owner: SpiceProxyBridge) {
+        self.owner = owner
+    }
+
+    func handlerAdded(context: ChannelHandlerContext) {
+        session = SpiceWebDAVMuxSession(
+            allocator: context.channel.allocator,
+            configProvider: { [weak owner] in
+                owner?.sharedFolderConfig ?? SharedFolderConfiguration(
+                    directoryURL: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Public"),
+                    enabled: false,
+                    readOnly: false
+                )
+            },
+            sendFrame: { [weak context] buffer in
+                guard let context else { return }
+                let frame = WebSocketFrame(fin: true, opcode: .binary, data: buffer)
+                context.writeAndFlush(NIOAny(frame), promise: nil)
+            }
+        )
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        let frame = unwrapInboundIn(data)
+        switch frame.opcode {
+        case .binary, .continuation:
+            var payload = frame.unmaskedData
+            session?.receiveMuxBytes(&payload)
+        case .ping:
+            var pong = frame
+            pong.opcode = .pong
+            context.writeAndFlush(NIOAny(pong), promise: nil)
+        case .connectionClose:
+            session?.closeAll()
+            context.close(promise: nil)
+        default:
+            break
+        }
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        session?.closeAll()
+        session = nil
+    }
+
+    func errorCaught(context: ChannelHandlerContext, error: Error) {
+        session?.closeAll()
         context.close(promise: nil)
     }
 }

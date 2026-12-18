@@ -84,6 +84,12 @@ function SpiceConn(o)
         this.onsuccess = o.onsuccess;
     if (o.onagent !== undefined)
         this.onagent = o.onagent;
+    if (o.ondisplayready !== undefined)
+        this.ondisplayready = o.ondisplayready;
+    if (o.onwebdavstatus !== undefined)
+        this.onwebdavstatus = o.onwebdavstatus;
+    if (o.webdav_enabled !== undefined)
+        this.webdav_enabled = o.webdav_enabled;
 
     this.state = "connecting";
     this.ws.parent = this;

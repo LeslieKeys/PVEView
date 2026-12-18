@@ -1450,6 +1450,43 @@ SpiceMsgPortInit.prototype =
     }
 }
 
+function SpiceMsgcPortEvent(event)
+{
+    this.event = event;
+}
+
+SpiceMsgcPortEvent.prototype =
+{
+    to_buffer: function(a, at)
+    {
+        at = at || 0;
+        var dv = new DataView(a);
+        dv.setUint8(at, this.event, true);
+    },
+    buffer_size: function()
+    {
+        return 1;
+    }
+}
+
+function SpiceMsgcSpicevmcData(data)
+{
+    this.data = data instanceof Uint8Array ? data : new Uint8Array(data);
+}
+
+SpiceMsgcSpicevmcData.prototype =
+{
+    to_buffer: function(a, at)
+    {
+        at = at || 0;
+        new Uint8Array(a, at, this.data.byteLength).set(this.data);
+    },
+    buffer_size: function()
+    {
+        return this.data.byteLength;
+    }
+}
+
 export {
   SpiceLinkHeader,
   SpiceLinkMess,
@@ -1509,4 +1546,6 @@ export {
   SpiceMsgcDisplayStreamReport,
   SpiceMsgDisplayInvalList,
   SpiceMsgPortInit,
+  SpiceMsgcPortEvent,
+  SpiceMsgcSpicevmcData,
 };

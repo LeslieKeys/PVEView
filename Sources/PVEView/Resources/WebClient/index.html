@@ -25,10 +25,24 @@
       statusElement.textContent = text;
       statusElement.classList.toggle('ready', ready);
     };
+    window.setStatus = setStatus;
     window.setBridgeStatus = status => {
       setStatus(status);
     };
-    window.configureSpice = ([uri, password]) => {
+    let notifiedConnected = false;
+    const notifyConnected = source => {
+      if (notifiedConnected) return;
+      notifiedConnected = true;
+      if (window.webkit && window.webkit.messageHandlers.pveviewConnected) {
+        window.webkit.messageHandlers.pveviewConnected.postMessage({ source });
+      }
+    };
+    window.setWebDAVEnabled = enabled => {
+      if (connection && typeof connection.set_webdav_enabled === 'function') {
+        connection.set_webdav_enabled(Boolean(enabled));
+      }
+    };
+    window.configureSpice = ([uri, password, webdavEnabled = true]) => {
       if (!uri || !password || connection) return;
       setStatus('正在连接…');
       try {
@@ -37,17 +51,25 @@
           password,
           screen_id: 'spice-screen',
           message_id: 'message-div',
-          ondisplayready: sc => requestAnimationFrame(() => {
-            const canvas = document.querySelector('#spice-screen canvas');
-            if (canvas) {
-              canvas.tabIndex = 0;
-              canvas.focus();
-              canvas.addEventListener('mousedown', () => canvas.focus());
+          webdav_enabled: Boolean(webdavEnabled),
+          onwebdavstatus: info => {
+            if (window.webkit && window.webkit.messageHandlers.pveviewWebDAVStatus) {
+              window.webkit.messageHandlers.pveviewWebDAVStatus.postMessage(info);
             }
-            SpiceHtml5.resize_helper(sc);
-            setStatus(`远程显示通道已连接 (${canvas?.width ?? '?'}×${canvas?.height ?? '?'})`, true);
-            window.webkit.messageHandlers.pveviewConnected.postMessage(null);
-          }),
+          },
+          ondisplayready: sc => {
+            notifyConnected('display');
+            requestAnimationFrame(() => {
+              const canvas = document.querySelector('#spice-screen canvas');
+              if (canvas) {
+                canvas.tabIndex = 0;
+                canvas.focus();
+                canvas.addEventListener('mousedown', () => canvas.focus());
+              }
+              SpiceHtml5.resize_helper(sc);
+              setStatus(`远程显示通道已连接 (${canvas?.width ?? '?'}×${canvas?.height ?? '?'})`, true);
+            });
+          },
           onagent: () => {
             window.spice_connection = connection;
             connection.send_clipboard_grab();
@@ -60,6 +82,7 @@
           onerror: error => { setStatus(`SPICE 连接失败：${error}`); },
           onsuccess: () => {
             setStatus('SPICE 主连接已认证，正在初始化显示通道…');
+            notifyConnected('main');
           }
         });
         connectionMonitor = window.setInterval(() => {

@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 ARCH="${1:-$(uname -m)}"
 APP_DIR="${2:-$ROOT_DIR/dist/PVEView.app}"
-VERSION="${PVEVIEW_VERSION:-1.0.2}"
+VERSION="${PVEVIEW_VERSION:-1.0.3}"
 case "$ARCH" in
     arm64|x86_64) ;;
     *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;;
@@ -67,6 +67,9 @@ cat > "$CONTENTS_DIR/Info.plist" <<PLIST
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSLocalNetworkUsageDescription</key><string>PVEView 仅在本机回环接口接收 SPICE WebSocket 客户端连接。</string>
+    <key>NSDownloadsFolderUsageDescription</key><string>PVEView 需要访问下载文件夹，以便在 SPICE 连接建立后自动删除包含短时票据的 .vv 连接文件，或在您选择时共享该目录。</string>
+    <key>NSDesktopFolderUsageDescription</key><string>PVEView 仅在您打开桌面上的 .vv 文件或将桌面设为 SPICE 共享目录时访问桌面文件夹。</string>
+    <key>NSDocumentsFolderUsageDescription</key><string>PVEView 仅在您打开文稿中的 .vv 文件或将文稿设为 SPICE 共享目录时访问文稿文件夹。</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>

@@ -28,6 +28,7 @@ import { SpiceInputsConn, sendCtrlAltDel, typeText } from './inputs.js';
 import { SpiceDisplayConn } from './display.js';
 import { SpicePlaybackConn } from './playback.js';
 import { SpicePortConn } from './port.js';
+import { SpiceWebdavConn } from './webdav.js';
 import { handle_file_dragover, handle_file_drop } from './filexfer.js';
 import { resize_helper, handle_resize } from './resize.js';
 
@@ -186,6 +187,8 @@ SpiceMainConn.prototype.process_channel_message = function(msg)
                 this.playback = new SpicePlaybackConn(conn);
             else if (chans.channels[i].type == Constants.SPICE_CHANNEL_PORT)
                 this.ports.push(new SpicePortConn(conn));
+            else if (chans.channels[i].type == Constants.SPICE_CHANNEL_WEBDAV)
+                this.webdav = new SpiceWebdavConn(conn);
             else
             {
                 if (! ("extra_channels" in this))
@@ -362,6 +365,12 @@ SpiceMainConn.prototype.stop = function(msg)
     for (var p = 0; p < this.ports.length; p++)
         this.ports[p].cleanup();
     this.ports = [];
+
+    if (this.webdav)
+    {
+        this.webdav.cleanup();
+        this.webdav = undefined;
+    }
 
     if (this.display)
     {
@@ -644,6 +653,13 @@ SpiceMainConn.prototype.handle_mouse_mode = function(current, supported)
 
     if (this.inputs)
         this.inputs.mouse_mode = current;
+}
+
+SpiceMainConn.prototype.set_webdav_enabled = function(enabled)
+{
+    this.webdav_enabled = Boolean(enabled);
+    if (this.webdav)
+        this.webdav.set_enabled(this.webdav_enabled);
 }
 
 /* Shift current time to attempt to get a time matching that of the server */

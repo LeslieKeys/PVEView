@@ -176,6 +176,10 @@ export var Constants = {
   SPICE_MSGC_PORT_EVENT               : 201,
   SPICE_MSGC_END_PORT                 : 202,
 
+  SPICE_PORT_EVENT_OPENED             : 0,
+  SPICE_PORT_EVENT_CLOSED             : 1,
+  SPICE_PORT_EVENT_BREAK              : 2,
+
   SPICE_PLAYBACK_CAP_CELT_0_5_1       : 0,
   SPICE_PLAYBACK_CAP_VOLUME           : 1,
   SPICE_PLAYBACK_CAP_LATENCY          : 2,
