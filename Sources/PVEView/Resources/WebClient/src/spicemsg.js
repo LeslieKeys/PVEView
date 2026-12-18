@@ -723,7 +723,8 @@ VDAgentFileXferStatusMessage.prototype =
 function VDAgentFileXferStartMessage(id, name, size)
 {
     this.id = id;
-    this.string = "[vdagent-file-xfer]\n"+"name="+name+"\nsize="+size+"\n";
+    this.string = "[vdagent-file-xfer]\n" + "name=" + name + "\nsize=" + size + "\n";
+    this.encoded = new TextEncoder().encode(this.string);
 }
 
 VDAgentFileXferStartMessage.prototype =
@@ -733,12 +734,13 @@ VDAgentFileXferStartMessage.prototype =
         at = at || 0;
         var dv = new DataView(a);
         dv.setUint32(at, this.id, true); at += 4;
-        for (var i = 0; i < this.string.length; i++, at++)
-            dv.setUint8(at, this.string.charCodeAt(i));
+        new Uint8Array(a, at, this.encoded.length).set(this.encoded);
+        at += this.encoded.length;
+        dv.setUint8(at, 0);
     },
     buffer_size: function()
     {
-        return 4 + this.string.length + 1;
+        return 4 + this.encoded.length + 1;
     }
 }
 

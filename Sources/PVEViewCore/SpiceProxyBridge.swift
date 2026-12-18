@@ -6,7 +6,7 @@ import NIOWebSocket
 import NIOSSL
 import NIOTLS
 
-final class SpiceProxyBridge {
+public final class SpiceProxyBridge {
     private let connection: VVConnection
     private let group = MultiThreadedEventLoopGroup(numberOfThreads: 2)
     private var server: Channel?
@@ -14,9 +14,9 @@ final class SpiceProxyBridge {
     private let accessToken = UUID().uuidString.lowercased()
     private let sharedFolderLock = NSLock()
     private var _sharedFolderConfig: SharedFolderConfiguration
-    var onStatus: ((String) -> Void)?
+    public var onStatus: ((String) -> Void)?
 
-    var sharedFolderConfig: SharedFolderConfiguration {
+    public var sharedFolderConfig: SharedFolderConfiguration {
         get {
             sharedFolderLock.lock()
             defer { sharedFolderLock.unlock() }
@@ -33,7 +33,7 @@ final class SpiceProxyBridge {
         onStatus?(status)
     }
 
-    init(connection: VVConnection, sharedFolderConfig: SharedFolderConfiguration) throws {
+    public init(connection: VVConnection, sharedFolderConfig: SharedFolderConfiguration) throws {
         self.connection = connection
         self._sharedFolderConfig = sharedFolderConfig
         guard let proxyString = connection.proxy,
@@ -60,7 +60,7 @@ final class SpiceProxyBridge {
     private let proxyPort: Int
     private let tlsServerName: String
 
-    func start(completion: @escaping (Result<String, Error>) -> Void) {
+    public func start(completion: @escaping (Result<String, Error>) -> Void) {
         let upgrader = NIOWebSocketServerUpgrader(
             maxFrameSize: 64 * 1024 * 1024,
             shouldUpgrade: { channel, request in
@@ -109,7 +109,7 @@ final class SpiceProxyBridge {
         }
     }
 
-    func stop() {
+    public func stop() {
         report("连接已关闭")
         server?.close(promise: nil)
         server = nil
@@ -137,21 +137,19 @@ final class SpiceProxyBridge {
         }
     }
 
-    fileprivate func beginTLS(on channel: Channel, websocketHandler: SpiceWebSocketHandler) {
+    fileprivate func beginTLS(on channel: Channel, trailingBytes: ByteBuffer?, websocketHandler: SpiceWebSocketHandler) {
         report("PVE 隧道已建立，正在验证 TLS 证书…")
-        do {
-            let tlsHandler = try NIOSSLClientHandler(context: tlsContext, serverHostname: tlsServerName)
-            channel.pipeline.addHandler(TLSHandshakeHandler(websocketHandler: websocketHandler)).flatMap {
-                channel.pipeline.addHandler(tlsHandler, position: .first)
-            }.whenComplete { result in
-                switch result {
-                case .success: break
-                case .failure(let error):
-                    websocketHandler.fail(error)
+        channel.eventLoop.execute {
+            do {
+                let tlsHandler = try NIOSSLClientHandler(context: self.tlsContext, serverHostname: self.tlsServerName)
+                let handshakeHandler = TLSHandshakeHandler(websocketHandler: websocketHandler)
+                try channel.pipeline.syncOperations.addHandlers([tlsHandler, handshakeHandler], position: .first)
+                if let trailingBytes, trailingBytes.readableBytes > 0 {
+                    channel.pipeline.syncOperations.fireChannelRead(NIOAny(trailingBytes))
                 }
+            } catch {
+                websocketHandler.fail(error)
             }
-        } catch {
-            websocketHandler.fail(error)
         }
     }
 
@@ -164,6 +162,8 @@ final class SpiceProxyBridge {
 
 private final class ProxyConnectHandler: ChannelInboundHandler, RemovableChannelHandler {
     typealias InboundIn = ByteBuffer
+    private static let maxHeaderBytes = 16 * 1024
+
     private let owner: SpiceProxyBridge
     private let webSocketHandler: SpiceWebSocketHandler
     private var response = ByteBuffer()
@@ -182,37 +182,75 @@ private final class ProxyConnectHandler: ChannelInboundHandler, RemovableChannel
         }
     }
 
+    func handlerRemoved(context: ChannelHandlerContext) {
+        timeoutTask?.cancel()
+        timeoutTask = nil
+    }
+
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         var bytes = unwrapInboundIn(data)
         response.writeBuffer(&bytes)
-        guard let responseText = response.getString(at: response.readerIndex, length: response.readableBytes),
-              let range = responseText.range(of: "\r\n\r\n") else { return }
 
-        let header = String(responseText[..<range.lowerBound])
-        let statusLine = header.split(separator: "\n").first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard let readableView = response.getBytes(at: response.readerIndex, length: response.readableBytes) else {
+            return
+        }
+        let headerEndOffset = findHeaderTerminator(in: readableView)
+        guard let headerEndOffset else {
+            if response.readableBytes > Self.maxHeaderBytes {
+                timeoutTask?.cancel()
+                webSocketHandler.fail(HTTPError.proxyRejected("代理响应头过长"))
+                context.close(promise: nil)
+            }
+            return
+        }
+
+        let headerLength = headerEndOffset
+        let headerString = response.readString(length: headerLength) ?? ""
+        response.moveReaderIndex(forwardBy: 4) // consume \r\n\r\n
+        let trailingBytes: ByteBuffer? = response.readableBytes > 0 ? response.readSlice(length: response.readableBytes) : nil
+
+        let statusLine = headerString.split(separator: "\n").first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         owner.report("PVE 代理响应：\(statusLine)")
         guard statusLine.split(separator: " ").dropFirst().first == "200" else {
             timeoutTask?.cancel()
-            webSocketHandler.fail(HTTPError.proxyRejected(header))
+            webSocketHandler.fail(HTTPError.proxyRejected(headerString))
             context.close(promise: nil)
             return
         }
 
         timeoutTask?.cancel()
+        let channel = context.channel
         context.pipeline.removeHandler(self).whenComplete { _ in
-            self.owner.beginTLS(on: context.channel, websocketHandler: self.webSocketHandler)
+            self.owner.beginTLS(on: channel, trailingBytes: trailingBytes, websocketHandler: self.webSocketHandler)
         }
     }
 
+    func channelInactive(context: ChannelHandlerContext) {
+        timeoutTask?.cancel()
+        webSocketHandler.fail(HTTPError.unreachableProxy)
+    }
+
     func errorCaught(context: ChannelHandlerContext, error: Error) {
+        timeoutTask?.cancel()
         webSocketHandler.fail(error)
         context.close(promise: nil)
+    }
+
+    private func findHeaderTerminator(in bytes: [UInt8]) -> Int? {
+        guard bytes.count >= 4 else { return nil }
+        for i in 0...(bytes.count - 4) {
+            if bytes[i] == 0x0D && bytes[i + 1] == 0x0A && bytes[i + 2] == 0x0D && bytes[i + 3] == 0x0A {
+                return i
+            }
+        }
+        return nil
     }
 }
 
 private final class TLSHandshakeHandler: ChannelInboundHandler, RemovableChannelHandler {
     typealias InboundIn = ByteBuffer
     private let websocketHandler: SpiceWebSocketHandler
+    private var completed = false
 
     init(websocketHandler: SpiceWebSocketHandler) {
         self.websocketHandler = websocketHandler
@@ -221,14 +259,21 @@ private final class TLSHandshakeHandler: ChannelInboundHandler, RemovableChannel
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
         if let tlsEvent = event as? TLSUserEvent,
            case .handshakeCompleted = tlsEvent {
+            completed = true
             websocketHandler.owner.report("PVE TLS 证书验证通过，正在启动 SPICE…")
             websocketHandler.isTunnelReady = true
             websocketHandler.flushPendingPayloads()
             context.pipeline.removeHandler(self).whenComplete { _ in
-                context.pipeline.addHandler(UpstreamSpiceHandler(websocketHandler: self.websocketHandler))
+                _ = context.pipeline.addHandler(UpstreamSpiceHandler(websocketHandler: self.websocketHandler))
             }
         } else {
             context.fireUserInboundEventTriggered(event)
+        }
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        if !completed {
+            websocketHandler.fail(HTTPError.unreachableProxy)
         }
     }
 
@@ -244,6 +289,7 @@ private final class SpiceWebSocketHandler: ChannelInboundHandler {
     fileprivate unowned let owner: SpiceProxyBridge
     private var websocketContext: ChannelHandlerContext?
     var isTunnelReady = false
+    private var hasFailed = false
     private var pendingPayloads: [ByteBuffer] = []
 
     init(owner: SpiceProxyBridge) { self.owner = owner }
@@ -290,15 +336,26 @@ private final class SpiceWebSocketHandler: ChannelInboundHandler {
     func channelInactive(context: ChannelHandlerContext) {
         owner.report("SPICE WebSocket 已断开")
         upstream?.close(promise: nil)
+        websocketContext = nil
     }
 
     func fail(_ error: Error) {
+        guard !hasFailed else { return }
+        hasFailed = true
         owner.report("连接失败：\(error.localizedDescription)")
         upstream?.close(promise: nil)
         guard let websocketContext else { return }
         let payload = websocketContext.channel.allocator.buffer(string: error.localizedDescription)
         let frame = WebSocketFrame(fin: true, opcode: .text, data: payload)
-        websocketContext.writeAndFlush(NIOAny(frame), promise: nil)
+        websocketContext.writeAndFlush(NIOAny(frame)).whenComplete { _ in
+            websocketContext.close(promise: nil)
+        }
+    }
+
+    func closeFromUpstream() {
+        guard let websocketContext else { return }
+        owner.report("上游 SPICE 连接已断开")
+        websocketContext.close(promise: nil)
     }
 
     func send(_ buffer: ByteBuffer) {
@@ -326,6 +383,7 @@ private final class UpstreamSpiceHandler: ChannelInboundHandler {
     }
 
     func channelInactive(context: ChannelHandlerContext) {
+        frameHandler.closeFromUpstream()
         context.close(promise: nil)
     }
 }
@@ -333,6 +391,7 @@ private final class UpstreamSpiceHandler: ChannelInboundHandler {
 private final class WebDAVMuxWebSocketHandler: ChannelInboundHandler {
     typealias InboundIn = WebSocketFrame
     private unowned let owner: SpiceProxyBridge
+    private let ioQueue = DispatchQueue(label: "com.pveview.webdav.io", qos: .userInitiated)
     private var session: SpiceWebDAVMuxSession?
 
     init(owner: SpiceProxyBridge) {
@@ -340,21 +399,29 @@ private final class WebDAVMuxWebSocketHandler: ChannelInboundHandler {
     }
 
     func handlerAdded(context: ChannelHandlerContext) {
-        session = SpiceWebDAVMuxSession(
-            allocator: context.channel.allocator,
-            configProvider: { [weak owner] in
-                owner?.sharedFolderConfig ?? SharedFolderConfiguration(
-                    directoryURL: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Public"),
-                    enabled: false,
-                    readOnly: false
-                )
-            },
-            sendFrame: { [weak context] buffer in
-                guard let context else { return }
-                let frame = WebSocketFrame(fin: true, opcode: .binary, data: buffer)
-                context.writeAndFlush(NIOAny(frame), promise: nil)
-            }
-        )
+        let channel = context.channel
+        let allocator = channel.allocator
+        let owner = self.owner
+        ioQueue.async { [weak self, weak owner, weak channel] in
+            self?.session = SpiceWebDAVMuxSession(
+                allocator: allocator,
+                configProvider: { [weak owner] in
+                    owner?.sharedFolderConfig ?? SharedFolderConfiguration(
+                        directoryURL: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Public"),
+                        enabled: false,
+                        readOnly: false
+                    )
+                },
+                sendFrame: { [weak channel] buffer in
+                    guard let channel else { return }
+                    channel.eventLoop.execute {
+                        guard channel.isActive else { return }
+                        let frame = WebSocketFrame(fin: true, opcode: .binary, data: buffer)
+                        channel.writeAndFlush(frame, promise: nil)
+                    }
+                }
+            )
+        }
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
@@ -362,13 +429,17 @@ private final class WebDAVMuxWebSocketHandler: ChannelInboundHandler {
         switch frame.opcode {
         case .binary, .continuation:
             var payload = frame.unmaskedData
-            session?.receiveMuxBytes(&payload)
+            ioQueue.async { [weak self] in
+                self?.session?.receiveMuxBytes(&payload)
+            }
         case .ping:
             var pong = frame
             pong.opcode = .pong
             context.writeAndFlush(NIOAny(pong), promise: nil)
         case .connectionClose:
-            session?.closeAll()
+            ioQueue.async { [weak self] in
+                self?.session?.closeAll()
+            }
             context.close(promise: nil)
         default:
             break
@@ -376,12 +447,17 @@ private final class WebDAVMuxWebSocketHandler: ChannelInboundHandler {
     }
 
     func channelInactive(context: ChannelHandlerContext) {
-        session?.closeAll()
-        session = nil
+        ioQueue.async { [weak self] in
+            self?.session?.closeAll()
+            self?.session = nil
+        }
     }
 
     func errorCaught(context: ChannelHandlerContext, error: Error) {
-        session?.closeAll()
+        ioQueue.async { [weak self] in
+            self?.session?.closeAll()
+            self?.session = nil
+        }
         context.close(promise: nil)
     }
 }

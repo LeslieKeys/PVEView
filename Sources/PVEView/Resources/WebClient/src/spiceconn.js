@@ -460,43 +460,41 @@ SpiceConn.prototype =
 
     },
 
+    append_log: function(msg, className)
+    {
+        if (!this.message_id)
+            return;
+        var container = document.getElementById(this.message_id);
+        if (!container)
+            return;
+        var MAX_LOG_ENTRIES = 500;
+        while (container.childElementCount >= MAX_LOG_ENTRIES && container.firstChild)
+            container.removeChild(container.firstChild);
+        var p = document.createElement("p");
+        p.appendChild(document.createTextNode(msg));
+        p.className += className;
+        container.appendChild(p);
+    },
+
     log_info: function()
     {
         var msg = Array.prototype.join.call(arguments, " ");
         console.log(msg);
-        if (this.message_id)
-        {
-            var p = document.createElement("p");
-            p.appendChild(document.createTextNode(msg));
-            p.className += "spice-message-info";
-            document.getElementById(this.message_id).appendChild(p);
-        }
+        this.append_log(msg, "spice-message-info");
     },
 
     log_warn: function()
     {
         var msg = Array.prototype.join.call(arguments, " ");
         console.log("WARNING: " + msg);
-        if (this.message_id)
-        {
-            var p = document.createElement("p");
-            p.appendChild(document.createTextNode(msg));
-            p.className += "spice-message-warning";
-            document.getElementById(this.message_id).appendChild(p);
-        }
+        this.append_log(msg, "spice-message-warning");
     },
 
     log_err: function()
     {
         var msg = Array.prototype.join.call(arguments, " ");
         console.log("ERROR: " + msg);
-        if (this.message_id)
-        {
-            var p = document.createElement("p");
-            p.appendChild(document.createTextNode(msg));
-            p.className += "spice-message-error";
-            document.getElementById(this.message_id).appendChild(p);
-        }
+        this.append_log(msg, "spice-message-error");
     },
 
     known_unimplemented: function(type, msg)

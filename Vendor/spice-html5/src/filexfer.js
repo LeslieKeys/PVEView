@@ -38,6 +38,8 @@ SpiceFileXferTask.prototype.create_progressbar = function()
     {
         _this.cancelled = true;
         _this.remove_progressbar();
+        if (typeof _this.oncancel === 'function')
+            _this.oncancel(_this.id);
     };
 
     this.progressbar.setAttribute('max', this.file.size);
@@ -51,7 +53,9 @@ SpiceFileXferTask.prototype.create_progressbar = function()
     this.progressbar_container.textContent = this.file.name;
     this.progressbar_container.appendChild(cancel);
     this.progressbar_container.appendChild(this.progressbar);
-    document.getElementById('spice-xfer-area').appendChild(this.progressbar_container);
+    var xferArea = document.getElementById('spice-xfer-area');
+    if (xferArea)
+        xferArea.appendChild(this.progressbar_container);
 }
 
 SpiceFileXferTask.prototype.update_progressbar = function(value)

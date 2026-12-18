@@ -3,89 +3,7 @@ import SwiftUI
 import WebKit
 import UniformTypeIdentifiers
 import CoreServices
-
-struct VVConnection: Identifiable {
-    let id = UUID()
-    let fileURL: URL
-    let sections: [String: [String: String]]
-
-    var title: String {
-        sections["virt-viewer"]?["title"] ?? fileURL.deletingPathExtension().lastPathComponent
-    }
-
-    var host: String {
-        sections["virt-viewer"]?["host"] ?? "未知主机"
-    }
-
-    var port: String {
-        sections["virt-viewer"]?["port"] ?? sections["virt-viewer"]?["tls-port"] ?? "未指定"
-    }
-
-    var proxy: String? { sections["virt-viewer"]?["proxy"] }
-    var target: String {
-        let host = sections["virt-viewer"]?["host"] ?? ""
-        let targetPort = sections["virt-viewer"]?["tls-port"] ?? sections["virt-viewer"]?["port"] ?? ""
-        return targetPort.isEmpty ? host : "\(host):\(targetPort)"
-    }
-    var tlsPort: String { sections["virt-viewer"]?["tls-port"] ?? "" }
-    var certificateAuthority: String? {
-        sections["virt-viewer"]?["ca"]?.replacingOccurrences(of: "\\n", with: "\n")
-    }
-    var hostSubject: String? { sections["virt-viewer"]?["host-subject"] }
-    var shouldDeleteFile: Bool {
-        sections["virt-viewer"]?["delete-this-file"] != "0"
-    }
-
-    static func load(from url: URL) throws -> VVConnection {
-        let contents = try String(contentsOf: url, encoding: .utf8)
-        var sections: [String: [String: String]] = [:]
-        var currentSection: String?
-
-        for rawLine in contents.components(separatedBy: .newlines) {
-            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !line.isEmpty, !line.hasPrefix("#") else { continue }
-
-            if line.hasPrefix("["), line.hasSuffix("]") {
-                let name = String(line.dropFirst().dropLast())
-                currentSection = name
-                sections[name, default: [:]] = [:]
-                continue
-            }
-
-            guard let section = currentSection,
-                  let separator = line.firstIndex(of: "=") else { continue }
-            let key = String(line[..<separator]).trimmingCharacters(in: .whitespaces)
-            let value = String(line[line.index(after: separator)...]).trimmingCharacters(in: .whitespaces)
-            sections[section, default: [:]][key] = value
-        }
-
-        guard let viewer = sections["virt-viewer"],
-              viewer["type"]?.lowercased() == "spice",
-              viewer["host"] != nil,
-              viewer["port"] != nil || viewer["tls-port"] != nil else {
-            throw VVError.invalidFile
-        }
-
-        return VVConnection(fileURL: url, sections: sections)
-    }
-}
-
-enum VVError: LocalizedError {
-    case invalidFile
-    case invalidProxy
-    case proxyFailure(String)
-
-    var errorDescription: String? {
-        switch self {
-        case .invalidFile:
-            return "这个文件缺少有效的 SPICE 主机或端口信息。请从 Proxmox VE 控制台重新下载 .vv 文件。"
-        case .invalidProxy:
-            return "这个 .vv 文件缺少有效的 PVE HTTP 代理或 TLS 端口。请从 Proxmox VE 重新下载连接文件。"
-        case .proxyFailure(let message):
-            return "PVE SPICE 连接失败：\(message)"
-        }
-    }
-}
+import PVEViewCore
 
 @MainActor
 final class AppModel: ObservableObject {
@@ -224,7 +142,9 @@ final class AppModel: ObservableObject {
         guard let connection, !isLaunching else { return }
         isLaunching = true
         do {
-            ensureSharedFolderExistsIfDefault()
+            if autoFolderSharingEnabled {
+                ensureSharedFolderExistsIfDefault()
+            }
             let bridge = try SpiceProxyBridge(connection: connection, sharedFolderConfig: sharedFolderConfig)
             self.bridge = bridge
             connectionStatus = "等待 SPICE 客户端连接…"
@@ -300,8 +220,8 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func handleSpiceConnected() {
-        guard let connection else { return }
+    func handleSpiceConnected(token: String) {
+        guard let connection, connection.id.uuidString == token else { return }
         deleteConnectionFile(connection.fileURL, shouldDelete: connection.shouldDeleteFile)
     }
 
@@ -344,6 +264,12 @@ final class AppModel: ObservableObject {
     }
 
     func updateWebDAVStatus(_ info: [String: Any]) {
+        if let token = info["token"] as? String,
+           !token.isEmpty,
+           let currentToken = connection?.id.uuidString,
+           token != currentToken {
+            return
+        }
         let state = (info["state"] as? String) ?? ""
         let detail = (info["detail"] as? String) ?? ""
         switch state {
@@ -380,6 +306,19 @@ final class AppModel: ObservableObject {
            !FileManager.default.fileExists(atPath: defaultFolder.path) {
             try? FileManager.default.createDirectory(at: defaultFolder, withIntermediateDirectories: true)
         }
+    }
+
+    func disconnect() {
+        bridge?.stop()
+        bridge = nil
+        showClient = false
+        isLaunching = false
+        connection = nil
+        lastOpenedFile = nil
+        vvDeletionError = nil
+        webdavActive = false
+        webdavStatusText = autoFolderSharingEnabled ? "等待共享通道…" : "文件夹共享已关闭"
+        connectionStatus = "等待连接…"
     }
 
     func quit() {
@@ -454,6 +393,7 @@ struct PVEViewApp: App {
                 if model.showClient, let connection = model.connection {
                     SpiceClientView(
                         title: connection.title,
+                        connectionToken: connection.id.uuidString,
                         websocketURL: model.websocketURL,
                         password: connection.sections["virt-viewer"]?["password"] ?? "",
                         consoleToggleRequest: model.consoleToggleRequest,
@@ -468,12 +408,12 @@ struct PVEViewApp: App {
                         webdavActive: model.webdavActive,
                         vvDeletionError: model.vvDeletionError,
                         onChooseSharedFolder: { model.chooseSharedFolder() },
-                        onConnected: { model.handleSpiceConnected() },
+                        onConnected: { token in model.handleSpiceConnected(token: token) },
                         onWebDAVStatus: { model.updateWebDAVStatus($0) },
                         onRetryDeleteVV: { model.retryDeleteConnectionFile() },
                         onDismissVVError: { model.vvDeletionError = nil },
                         onClose: {
-                            model.quit()
+                            model.disconnect()
                         }
                     )
                 } else {
@@ -672,6 +612,7 @@ struct ContentView: View {
 
 struct SpiceClientView: View {
     let title: String
+    let connectionToken: String
     let websocketURL: String
     let password: String
     let consoleToggleRequest: Int
@@ -686,7 +627,7 @@ struct SpiceClientView: View {
     let webdavActive: Bool
     let vvDeletionError: String?
     let onChooseSharedFolder: () -> Void
-    let onConnected: () -> Void
+    let onConnected: (String) -> Void
     let onWebDAVStatus: ([String: Any]) -> Void
     let onRetryDeleteVV: () -> Void
     let onDismissVVError: () -> Void
@@ -697,7 +638,15 @@ struct SpiceClientView: View {
             HStack(spacing: 10) {
                 Button("返回") { onClose() }
                     .buttonStyle(.borderless)
+                    .accessibilityLabel("断开并返回文件选择")
                 Text(title).font(.headline).lineLimit(1)
+                if !status.isEmpty {
+                    Text(status)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
                 Spacer()
                 HStack(spacing: 6) {
                     Circle()
@@ -739,6 +688,7 @@ struct SpiceClientView: View {
                             .font(.caption2)
                     }
                     .buttonStyle(.borderless)
+                    .accessibilityLabel("关闭删除失败提示")
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
@@ -746,6 +696,7 @@ struct SpiceClientView: View {
             }
 
             SpiceWebView(
+                connectionToken: connectionToken,
                 websocketURL: websocketURL,
                 password: password,
                 consoleToggleRequest: consoleToggleRequest,
@@ -763,6 +714,7 @@ struct SpiceClientView: View {
 }
 
 struct SpiceWebView: NSViewRepresentable {
+    let connectionToken: String
     let websocketURL: String
     let password: String
     let consoleToggleRequest: Int
@@ -772,11 +724,12 @@ struct SpiceWebView: NSViewRepresentable {
     let webdavEnabled: Bool
     let autoResizeEnabled: Bool
     let hidpiResizeEnabled: Bool
-    let onConnected: () -> Void
+    let onConnected: (String) -> Void
     let onWebDAVStatus: ([String: Any]) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
+            connectionToken: connectionToken,
             websocketURL: websocketURL,
             password: password,
             consoleToggleRequest: consoleToggleRequest,
@@ -812,6 +765,8 @@ struct SpiceWebView: NSViewRepresentable {
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
+        let statusChanged = context.coordinator.status != status
+        context.coordinator.connectionToken = connectionToken
         context.coordinator.websocketURL = websocketURL
         context.coordinator.password = password
         context.coordinator.status = status
@@ -833,6 +788,9 @@ struct SpiceWebView: NSViewRepresentable {
             context.coordinator.consoleToggleRequest = consoleToggleRequest
             context.coordinator.toggleConsole()
         }
+        if statusChanged {
+            context.coordinator.pushBridgeStatus()
+        }
         context.coordinator.configureWhenReady()
     }
 
@@ -842,6 +800,7 @@ struct SpiceWebView: NSViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         weak var webView: WKWebView?
+        var connectionToken: String
         var websocketURL: String
         var password: String
         var consoleToggleRequest: Int
@@ -851,17 +810,18 @@ struct SpiceWebView: NSViewRepresentable {
         var webdavEnabled: Bool
         var autoResizeEnabled: Bool
         var hidpiResizeEnabled: Bool
-        var onConnected: () -> Void
+        var onConnected: (String) -> Void
         var onWebDAVStatus: ([String: Any]) -> Void
         private var isReady = false
         private var pasteboardTimer: Timer?
         private var lastPasteboardChangeCount = NSPasteboard.general.changeCount
 
-        init(websocketURL: String, password: String, consoleToggleRequest: Int,
+        init(connectionToken: String, websocketURL: String, password: String, consoleToggleRequest: Int,
              connectionFileURL: URL, bridge: SpiceProxyBridge?, status: String,
              webdavEnabled: Bool, autoResizeEnabled: Bool, hidpiResizeEnabled: Bool,
-             onConnected: @escaping () -> Void,
+             onConnected: @escaping (String) -> Void,
              onWebDAVStatus: @escaping ([String: Any]) -> Void) {
+            self.connectionToken = connectionToken
             self.websocketURL = websocketURL
             self.password = password
             self.consoleToggleRequest = consoleToggleRequest
@@ -904,8 +864,9 @@ struct SpiceWebView: NSViewRepresentable {
                 NSPasteboard.general.setString(text, forType: .string)
                 lastPasteboardChangeCount = NSPasteboard.general.changeCount
             case "pveviewConnected":
+                let token = (message.body as? [String: Any])?["token"] as? String ?? ""
                 Task { @MainActor in
-                    self.onConnected()
+                    self.onConnected(token)
                 }
             case "pveviewWebDAVStatus":
                 if let info = message.body as? [String: Any] {
@@ -920,9 +881,14 @@ struct SpiceWebView: NSViewRepresentable {
 
         func configureWhenReady() {
             guard isReady, let webView,
-                  let data = try? JSONSerialization.data(withJSONObject: [websocketURL, password, webdavEnabled, autoResizeEnabled, hidpiResizeEnabled]),
+                  let data = try? JSONSerialization.data(withJSONObject: [websocketURL, password, webdavEnabled, autoResizeEnabled, hidpiResizeEnabled, connectionToken]),
                   let json = String(data: data, encoding: .utf8) else { return }
             webView.evaluateJavaScript("window.__pveviewConfig = \(json); if (window.configureSpice) window.configureSpice(\(json));")
+        }
+
+        func pushBridgeStatus() {
+            guard isReady, let webView, !status.isEmpty else { return }
+            webView.evaluateJavaScript("window.setBridgeStatus && window.setBridgeStatus(\(Self.json(status)));")
         }
 
         func updateWebDAVEnabled() {

@@ -17,9 +17,13 @@
   </style>
   <script type="module">
     import * as SpiceHtml5 from './src/main.js';
-    let connection;
-    let resizeObserver;
-    let connectionMonitor;
+    let connection = null;
+    let resizeObserver = null;
+    let connectionMonitor = null;
+    let currentToken = '';
+    let lastConfig = null;
+    let notifiedConnected = false;
+
     const statusElement = document.getElementById('status');
     const setStatus = (text, ready = false) => {
       statusElement.textContent = text;
@@ -27,16 +31,19 @@
     };
     window.setStatus = setStatus;
     window.setBridgeStatus = status => {
-      setStatus(status);
+      if (!statusElement.classList.contains('ready')) {
+        setStatus(status, false);
+      }
     };
-    let notifiedConnected = false;
+
     const notifyConnected = source => {
       if (notifiedConnected) return;
       notifiedConnected = true;
       if (window.webkit && window.webkit.messageHandlers.pveviewConnected) {
-        window.webkit.messageHandlers.pveviewConnected.postMessage({ source });
+        window.webkit.messageHandlers.pveviewConnected.postMessage({ source, token: currentToken });
       }
     };
+
     const fitCanvas = () => {
       const area = document.getElementById('spice-area');
       const canvas = document.querySelector('#spice-screen canvas');
@@ -51,16 +58,42 @@
         connection.cursor.refresh_cursor();
       }
     };
+
     const onViewportResize = () => {
       fitCanvas();
       SpiceHtml5.handle_resize();
     };
+
+    const teardownConnection = () => {
+      if (connection) {
+        try { connection.stop(); } catch (_) {}
+        connection = null;
+      }
+      window.spice_connection = null;
+      if (resizeObserver) {
+        resizeObserver.disconnect();
+        resizeObserver = null;
+      }
+      if (connectionMonitor) {
+        clearInterval(connectionMonitor);
+        connectionMonitor = null;
+      }
+      window.removeEventListener('resize', onViewportResize);
+      notifiedConnected = false;
+    };
+
     window.setWebDAVEnabled = enabled => {
+      if (lastConfig) lastConfig[2] = Boolean(enabled);
       if (connection && typeof connection.set_webdav_enabled === 'function') {
         connection.set_webdav_enabled(Boolean(enabled));
       }
     };
+
     window.setDisplayOptions = (autoResize, hidpiResize) => {
+      if (lastConfig) {
+        lastConfig[3] = Boolean(autoResize);
+        lastConfig[4] = Boolean(hidpiResize);
+      }
       if (!connection) return;
       connection.auto_resize = Boolean(autoResize);
       connection.hidpi_resize = Boolean(hidpiResize);
@@ -70,9 +103,24 @@
         SpiceHtml5.resize_helper(connection, true);
       }
     };
-    window.configureSpice = ([uri, password, webdavEnabled = true, autoResize = true, hidpiResize = false]) => {
-      if (!uri || !password || connection) return;
-      setStatus('正在连接…');
+
+    window.retrySpice = () => {
+      if (!lastConfig) return;
+      teardownConnection();
+      window.configureSpice(lastConfig);
+    };
+
+    window.configureSpice = config => {
+      if (!Array.isArray(config)) return;
+      const [uri, password, webdavEnabled = true, autoResize = true, hidpiResize = false, token = ''] = config;
+      if (!uri || !password) return;
+      if (connection && currentToken === token && lastConfig && lastConfig[0] === uri) return;
+
+      teardownConnection();
+      currentToken = token;
+      lastConfig = [uri, password, Boolean(webdavEnabled), Boolean(autoResize), Boolean(hidpiResize), token];
+      setStatus('正在连接…', false);
+
       try {
         connection = new SpiceHtml5.SpiceMainConn({
           uri,
@@ -84,16 +132,19 @@
           hidpi_resize: Boolean(hidpiResize),
           onwebdavstatus: info => {
             if (window.webkit && window.webkit.messageHandlers.pveviewWebDAVStatus) {
-              window.webkit.messageHandlers.pveviewWebDAVStatus.postMessage(info);
+              window.webkit.messageHandlers.pveviewWebDAVStatus.postMessage({ ...info, token: currentToken });
             }
           },
           ondisplayready: sc => {
+            if (sc !== connection) return;
             window.spice_connection = sc;
             notifyConnected('display');
             requestAnimationFrame(() => {
               const canvas = document.querySelector('#spice-screen canvas');
               if (canvas) {
                 canvas.tabIndex = 0;
+                canvas.setAttribute('role', 'application');
+                canvas.setAttribute('aria-label', 'SPICE 远程桌面画面');
                 canvas.focus();
                 canvas.addEventListener('mousedown', () => canvas.focus());
               }
@@ -105,24 +156,29 @@
             });
           },
           onagent: () => {
+            if (!connection) return;
             window.spice_connection = connection;
             connection.send_clipboard_grab();
             SpiceHtml5.resize_helper(connection, true);
             setStatus('SPICE Agent 已连接', true);
           },
           onagentcaps: sc => {
+            if (sc !== connection) return;
             SpiceHtml5.resize_helper(sc, true);
           },
-          onerror: error => { setStatus(`SPICE 连接失败：${error}`); },
+          onerror: error => {
+            teardownConnection();
+            setStatus(`SPICE 连接失败：${error}`, false);
+          },
           onsuccess: () => {
-            setStatus('SPICE 主连接已认证，正在初始化显示通道…');
-            notifyConnected('main');
+            setStatus('SPICE 主连接已认证，正在初始化显示通道…', false);
           }
         });
         window.spice_connection = connection;
         window.addEventListener('resize', onViewportResize);
         resizeObserver = new ResizeObserver(onViewportResize);
         resizeObserver.observe(document.getElementById('spice-area'));
+
         connectionMonitor = window.setInterval(() => {
           if (!connection) return;
           const displayState = connection.display ? connection.display.state : '等待显示通道';
@@ -130,28 +186,25 @@
           if (canvas && connection.display && connection.display.state === 'ready') {
             setStatus(`显示通道就绪 ${canvas.width}×${canvas.height}`, true);
           } else if (connection.state === 'error') {
-            setStatus('SPICE 主连接失败；请查看下方错误信息');
+            setStatus('SPICE 主连接失败；请查看下方错误信息', false);
           } else if (connection.state !== 'ready') {
-            setStatus(`SPICE 握手阶段：${connection.state}`);
+            setStatus(`SPICE 握手阶段：${connection.state}`, false);
           } else if (displayState === 'error') {
-            setStatus('SPICE 显示通道失败；请查看下方错误信息');
+            setStatus('SPICE 显示通道失败；请查看下方错误信息', false);
           }
         }, 1000);
       } catch (error) {
-        setStatus(`连接失败：${error}`);
+        teardownConnection();
+        setStatus(`连接失败：${error}`, false);
       }
     };
-    window.addEventListener('pveview-stop', () => {
-      if (connection) connection.stop();
-      if (resizeObserver) resizeObserver.disconnect();
-      if (connectionMonitor) clearInterval(connectionMonitor);
-      window.removeEventListener('resize', onViewportResize);
-    });
+
+    window.addEventListener('pveview-stop', teardownConnection);
     if (window.__pveviewConfig) window.configureSpice(window.__pveviewConfig);
   </script>
 </head>
 <body>
-  <div id="status" style="position:fixed;z-index:5;top:8px;left:10px;background:#222b;padding:6px 9px;border-radius:5px">等待连接参数…</div>
+  <div id="status" role="status" aria-live="polite" style="position:fixed;z-index:5;top:8px;left:10px;background:#222b;padding:6px 9px;border-radius:5px">等待连接参数…</div>
   <div id="message-div" class="spice-message" role="log" aria-label="SPICE 控制台"></div>
   <div id="spice-area"><div id="spice-screen" class="spice-screen"></div></div>
   <script>
@@ -160,7 +213,6 @@
       const isOpen = consolePanel.classList.toggle('open');
       return isOpen;
     };
-
   </script>
 </body>
 </html>

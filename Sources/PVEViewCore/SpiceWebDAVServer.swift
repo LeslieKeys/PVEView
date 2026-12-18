@@ -2,18 +2,27 @@ import Foundation
 import NIOCore
 import UniformTypeIdentifiers
 
-struct SharedFolderConfiguration: Equatable {
-    var directoryURL: URL
-    var enabled: Bool
-    var readOnly: Bool
+public struct SharedFolderConfiguration: Equatable {
+    public var directoryURL: URL
+    public var enabled: Bool
+    public var readOnly: Bool
+
+    public init(directoryURL: URL, enabled: Bool, readOnly: Bool) {
+        self.directoryURL = directoryURL
+        self.enabled = enabled
+        self.readOnly = readOnly
+    }
 }
 
 /// Implements the SPICE WebDAV multiplexing protocol (10-byte little-endian header:
 /// int64 client_id + uint16 size + payload) and an RFC 4918 WebDAV HTTP/1.1 server
 /// backed by a local macOS folder.
-final class SpiceWebDAVMuxSession {
-    typealias ConfigProvider = () -> SharedFolderConfiguration
-    typealias FrameSender = (ByteBuffer) -> Void
+public final class SpiceWebDAVMuxSession {
+    public typealias ConfigProvider = () -> SharedFolderConfiguration
+    public typealias FrameSender = (ByteBuffer) -> Void
+
+    public static let maxConcurrentClients = 64
+    public static let maxInboundMuxBufferBytes = 4 * 1024 * 1024
 
     private let configProvider: ConfigProvider
     private let sendFrame: FrameSender
@@ -22,7 +31,7 @@ final class SpiceWebDAVMuxSession {
     private var clients: [Int64: WebDAVClientConnection] = [:]
     private let engine = SpiceWebDAVEngine()
 
-    init(
+    public init(
         allocator: ByteBufferAllocator = ByteBufferAllocator(),
         configProvider: @escaping ConfigProvider,
         sendFrame: @escaping FrameSender
@@ -33,7 +42,12 @@ final class SpiceWebDAVMuxSession {
         self.inboundBuffer = allocator.buffer(capacity: 65536)
     }
 
-    func receiveMuxBytes(_ buffer: inout ByteBuffer) {
+    public func receiveMuxBytes(_ buffer: inout ByteBuffer) {
+        if inboundBuffer.readableBytes + buffer.readableBytes > Self.maxInboundMuxBufferBytes {
+            closeAll()
+            inboundBuffer.clear(minimumCapacity: 65536)
+            return
+        }
         inboundBuffer.writeBuffer(&buffer)
 
         while inboundBuffer.readableBytes >= 10 {
@@ -63,6 +77,10 @@ final class SpiceWebDAVMuxSession {
             if let existing = clients[clientID] {
                 client = existing
             } else {
+                if clients.count >= Self.maxConcurrentClients {
+                    sendMuxClose(clientID: clientID)
+                    continue
+                }
                 let created = WebDAVClientConnection(
                     clientID: clientID,
                     configProvider: configProvider,
@@ -88,7 +106,7 @@ final class SpiceWebDAVMuxSession {
         }
     }
 
-    func closeAll() {
+    public func closeAll() {
         for (_, client) in clients {
             client.close()
         }
@@ -122,9 +140,14 @@ final class SpiceWebDAVMuxSession {
 // MARK: - Per-client HTTP/1.1 stream parser
 
 private final class WebDAVClientConnection {
+    private static let maxHeaderBytes = 65536
+    private static let maxXMLBodyBytes: Int64 = 2 * 1024 * 1024
+    private static let maxPutBodyBytes: Int64 = 2 * 1024 * 1024 * 1024
+    private static let maxChunkSize = 16 * 1024 * 1024
+
     private enum ParseState {
         case headers
-        case fixedBody(request: HTTPRequestHead, remaining: Int, sink: BodySink)
+        case fixedBody(request: HTTPRequestHead, remaining: Int64, sink: BodySink)
         case chunkedBody(request: HTTPRequestHead, sink: BodySink, chunkState: ChunkState)
     }
 
@@ -148,11 +171,14 @@ private final class WebDAVClientConnection {
         var tempFileURL: URL?
         var fileHandle: FileHandle?
         let streamToDisk: Bool
+        let maxBytes: Int64
         var totalBytes: Int64 = 0
+        var exceededLimit = false
         var writeError: Error?
 
-        init(streamToDisk: Bool) {
+        init(streamToDisk: Bool, maxBytes: Int64) {
             self.streamToDisk = streamToDisk
+            self.maxBytes = maxBytes
             if streamToDisk {
                 let url = FileManager.default.temporaryDirectory
                     .appendingPathComponent("pveview-dav-\(UUID().uuidString).tmp")
@@ -163,7 +189,11 @@ private final class WebDAVClientConnection {
         }
 
         func append(_ data: Data) {
-            guard !data.isEmpty, writeError == nil else { return }
+            guard !data.isEmpty, writeError == nil, !exceededLimit else { return }
+            if totalBytes + Int64(data.count) > maxBytes {
+                exceededLimit = true
+                return
+            }
             totalBytes += Int64(data.count)
             if streamToDisk {
                 do {
@@ -172,10 +202,7 @@ private final class WebDAVClientConnection {
                     writeError = error
                 }
             } else {
-                // Non-PUT bodies (XML) are small; cap at 4 MB
-                if memoryData.count + data.count <= 4 * 1024 * 1024 {
-                    memoryData.append(data)
-                }
+                memoryData.append(data)
             }
         }
 
@@ -240,7 +267,7 @@ private final class WebDAVClientConnection {
             case .headers:
                 let delimiter = Data([0x0D, 0x0A, 0x0D, 0x0A]) // \r\n\r\n
                 guard let headerRange = buffer.range(of: delimiter) else {
-                    if buffer.count > 65536 {
+                    if buffer.count > Self.maxHeaderBytes {
                         sendSimpleError(status: 431, reason: "Request Header Fields Too Large", keepAlive: false)
                         terminate()
                     }
@@ -256,30 +283,57 @@ private final class WebDAVClientConnection {
                     return
                 }
 
+                let isChunked = head.headers["transfer-encoding"]?.lowercased().contains("chunked") == true
+                let streamToDisk = head.method == "PUT"
+                let maxBody = streamToDisk ? Self.maxPutBodyBytes : Self.maxXMLBodyBytes
+
+                var contentLength: Int64 = 0
+                if let rawCL = head.headers["content-length"] {
+                    let trimmed = rawCL.trimmingCharacters(in: .whitespaces)
+                    guard !trimmed.isEmpty,
+                          trimmed.allSatisfy({ $0.isASCII && $0.isNumber }),
+                          let parsed = Int64(trimmed),
+                          parsed >= 0 else {
+                        sendSimpleError(status: 400, reason: "Bad Request", keepAlive: false)
+                        terminate()
+                        return
+                    }
+                    if parsed > maxBody {
+                        sendSimpleError(status: 413, reason: "Payload Too Large", keepAlive: false)
+                        terminate()
+                        return
+                    }
+                    contentLength = parsed
+                }
+
                 if head.headers["expect"]?.lowercased().contains("100-continue") == true {
                     sendBytes(Data("HTTP/1.1 100 Continue\r\n\r\n".utf8))
                 }
 
-                let isChunked = head.headers["transfer-encoding"]?.lowercased().contains("chunked") == true
-                let contentLength = head.headers["content-length"].flatMap { Int($0.trimmingCharacters(in: .whitespaces)) } ?? 0
-                let streamToDisk = head.method == "PUT"
-
                 if isChunked {
-                    state = .chunkedBody(request: head, sink: BodySink(streamToDisk: streamToDisk), chunkState: .sizeLine)
+                    state = .chunkedBody(
+                        request: head,
+                        sink: BodySink(streamToDisk: streamToDisk, maxBytes: maxBody),
+                        chunkState: .sizeLine
+                    )
                 } else if contentLength > 0 {
-                    state = .fixedBody(request: head, remaining: contentLength, sink: BodySink(streamToDisk: streamToDisk))
+                    state = .fixedBody(
+                        request: head,
+                        remaining: contentLength,
+                        sink: BodySink(streamToDisk: streamToDisk, maxBytes: maxBody)
+                    )
                 } else {
-                    let emptySink = BodySink(streamToDisk: false)
+                    let emptySink = BodySink(streamToDisk: false, maxBytes: maxBody)
                     dispatch(request: head, sink: emptySink)
                 }
 
             case .fixedBody(let request, let remaining, let sink):
                 if buffer.isEmpty { return }
-                let take = min(remaining, buffer.count)
+                let take = Int(min(remaining, Int64(buffer.count)))
                 let chunk = buffer.prefix(take)
                 buffer.removeFirst(take)
                 sink.append(Data(chunk))
-                let nextRemaining = remaining - take
+                let nextRemaining = remaining - Int64(take)
                 if nextRemaining == 0 {
                     state = .headers
                     dispatch(request: request, sink: sink)
@@ -295,13 +349,23 @@ private final class WebDAVClientConnection {
                     switch chunkState {
                     case .sizeLine:
                         let crlf = Data([0x0D, 0x0A])
-                        guard let lineRange = buffer.range(of: crlf) else { break }
+                        guard let lineRange = buffer.range(of: crlf) else {
+                            if buffer.count > 1024 {
+                                sink.cleanup()
+                                sendSimpleError(status: 400, reason: "Bad Request", keepAlive: false)
+                                terminate()
+                            }
+                            break
+                        }
                         let lineData = buffer.subdata(in: buffer.startIndex..<lineRange.lowerBound)
                         buffer.removeSubrange(buffer.startIndex..<lineRange.upperBound)
                         let lineText = String(data: lineData, encoding: .utf8) ?? ""
                         let sizeHex = lineText.split(separator: ";", maxSplits: 1).first?
                             .trimmingCharacters(in: .whitespaces) ?? ""
-                        guard let chunkSize = Int(sizeHex, radix: 16), chunkSize >= 0 else {
+                        guard !sizeHex.isEmpty,
+                              let chunkSize = Int(sizeHex, radix: 16),
+                              chunkSize >= 0,
+                              chunkSize <= Self.maxChunkSize else {
                             sink.cleanup()
                             sendSimpleError(status: 400, reason: "Bad Request", keepAlive: false)
                             terminate()
@@ -320,6 +384,12 @@ private final class WebDAVClientConnection {
                         let chunk = buffer.prefix(take)
                         buffer.removeFirst(take)
                         sink.append(Data(chunk))
+                        if sink.exceededLimit {
+                            sink.cleanup()
+                            sendSimpleError(status: 413, reason: "Payload Too Large", keepAlive: false)
+                            terminate()
+                            return
+                        }
                         if take == remaining {
                             chunkState = .trailingCRLF
                         } else {
@@ -329,6 +399,14 @@ private final class WebDAVClientConnection {
 
                     case .trailingCRLF:
                         guard buffer.count >= 2 else { break }
+                        let b0 = buffer[buffer.startIndex]
+                        let b1 = buffer[buffer.index(after: buffer.startIndex)]
+                        guard b0 == 0x0D && b1 == 0x0A else {
+                            sink.cleanup()
+                            sendSimpleError(status: 400, reason: "Bad Request", keepAlive: false)
+                            terminate()
+                            return
+                        }
                         buffer.removeFirst(2)
                         chunkState = .sizeLine
                         progressed = true
@@ -399,6 +477,12 @@ private final class WebDAVClientConnection {
             return
         }
 
+        if sink.exceededLimit {
+            sendSimpleError(status: 413, reason: "Payload Too Large", keepAlive: false)
+            terminate()
+            return
+        }
+
         if let writeError = sink.writeError {
             sendSimpleError(status: 500, reason: "Internal Server Error", body: writeError.localizedDescription, keepAlive: request.keepAlive)
             if !request.keepAlive { terminate() }
@@ -457,6 +541,9 @@ private struct WebDAVLock {
 }
 
 final class SpiceWebDAVEngine {
+    private static let maxPropfindEntries = 5000
+    private static let maxPropfindDepth = 16
+
     private let fm = FileManager.default
     private var locksByToken: [String: WebDAVLock] = [:]
 
@@ -491,7 +578,7 @@ final class SpiceWebDAVEngine {
         case "OPTIONS":
             handleOptions(config: config, keepAlive: request.keepAlive, sendBytes: sendBytes)
         case "PROPFIND":
-            handlePropfind(url: resolved.fileURL, relativePath: resolved.relativePath, request: request, sendBytes: sendBytes)
+            handlePropfind(url: resolved.fileURL, relativePath: resolved.relativePath, rootURL: rootURL, request: request, sendBytes: sendBytes)
         case "PROPPATCH":
             handleProppatch(url: resolved.fileURL, relativePath: resolved.relativePath, request: request, config: config, sendBytes: sendBytes)
         case "GET", "HEAD":
@@ -516,6 +603,11 @@ final class SpiceWebDAVEngine {
     }
 
     // MARK: - Path Resolution
+
+    private func isInsideResolvedRoot(_ url: URL, resolvedRoot: String) -> Bool {
+        let resolved = url.resolvingSymlinksInPath().path
+        return resolved == resolvedRoot || resolved.hasPrefix(resolvedRoot == "/" ? "/" : resolvedRoot + "/")
+    }
 
     private func resolvePath(_ rawTarget: String, rootURL: URL) -> (fileURL: URL, relativePath: String)? {
         var pathPart = rawTarget
@@ -557,14 +649,16 @@ final class SpiceWebDAVEngine {
             return nil
         }
 
-        // Prevent symlink escape outside shared root
+        // Prevent symlink escape outside shared root (both target and parent, except root's own parent)
         let resolvedRoot = rootURL.resolvingSymlinksInPath().path
-        let checkTarget = fm.fileExists(atPath: fileURL.path) ? fileURL : fileURL.deletingLastPathComponent()
-        if fm.fileExists(atPath: checkTarget.path) {
-            let resolvedCheck = checkTarget.resolvingSymlinksInPath().path
-            guard resolvedCheck == resolvedRoot || resolvedCheck.hasPrefix(resolvedRoot == "/" ? "/" : resolvedRoot + "/") else {
+        if fileURL.path != rootPath {
+            let parentURL = fileURL.deletingLastPathComponent()
+            if fm.fileExists(atPath: parentURL.path), !isInsideResolvedRoot(parentURL, resolvedRoot: resolvedRoot) {
                 return nil
             }
+        }
+        if fm.fileExists(atPath: fileURL.path), !isInsideResolvedRoot(fileURL, resolvedRoot: resolvedRoot) {
+            return nil
         }
 
         let relativePath = cleanComponents.isEmpty ? "/" : "/" + cleanComponents.joined(separator: "/")
@@ -586,7 +680,7 @@ final class SpiceWebDAVEngine {
         writeResponse(status: 200, reason: "OK", headers: headers, body: Data(), keepAlive: keepAlive, sendBytes: sendBytes)
     }
 
-    private func handlePropfind(url: URL, relativePath: String, request: WebDAVRequest, sendBytes: (Data) -> Void) {
+    private func handlePropfind(url: URL, relativePath: String, rootURL: URL, request: WebDAVRequest, sendBytes: (Data) -> Void) {
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else {
             writeResponse(status: 404, reason: "Not Found", headers: [:], body: Data(), keepAlive: request.keepAlive, sendBytes: sendBytes)
@@ -594,21 +688,42 @@ final class SpiceWebDAVEngine {
         }
 
         let depthHeader = (request.headers["depth"] ?? "1").lowercased().trimmingCharacters(in: .whitespaces)
-        var entries: [(URL, String, Bool)] = [(url, relativePath, isDir.boolValue)]
+        let maxDepth: Int
+        switch depthHeader {
+        case "0": maxDepth = 0
+        case "1": maxDepth = 1
+        case "infinity": maxDepth = Self.maxPropfindDepth
+        default: maxDepth = 1
+        }
 
-        if isDir.boolValue && depthHeader != "0" {
-            if let children = try? fm.contentsOfDirectory(
-                at: url,
-                includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey, .creationDateKey, .isHiddenKey],
+        let resolvedRoot = rootURL.resolvingSymlinksInPath().path
+        var entries: [(URL, String, Bool)] = [(url, relativePath, isDir.boolValue)]
+        var queue: [(URL, String, Int)] = isDir.boolValue && maxDepth > 0 ? [(url, relativePath, 0)] : []
+        var visitedDirs: Set<String> = [url.resolvingSymlinksInPath().path]
+
+        while !queue.isEmpty && entries.count < Self.maxPropfindEntries {
+            let (dirURL, dirRel, depth) = queue.removeFirst()
+            guard depth < maxDepth else { continue }
+            guard let children = try? fm.contentsOfDirectory(
+                at: dirURL,
+                includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey, .creationDateKey],
                 options: []
-            ) {
-                for child in children {
-                    let name = child.lastPathComponent
-                    if name == ".DS_Store" { continue }
-                    var childIsDir: ObjCBool = false
-                    guard fm.fileExists(atPath: child.path, isDirectory: &childIsDir) else { continue }
-                    let childRel = relativePath == "/" ? "/\(name)" : "\(relativePath)/\(name)"
-                    entries.append((child, childRel, childIsDir.boolValue))
+            ) else { continue }
+
+            for child in children {
+                guard entries.count < Self.maxPropfindEntries else { break }
+                let name = child.lastPathComponent
+                if name == ".DS_Store" { continue }
+                guard isInsideResolvedRoot(child, resolvedRoot: resolvedRoot) else { continue }
+                var childIsDir: ObjCBool = false
+                guard fm.fileExists(atPath: child.path, isDirectory: &childIsDir) else { continue }
+                let childRel = dirRel == "/" ? "/\(name)" : "\(dirRel)/\(name)"
+                entries.append((child, childRel, childIsDir.boolValue))
+                if childIsDir.boolValue && depth + 1 < maxDepth {
+                    let canonical = child.resolvingSymlinksInPath().path
+                    if visitedDirs.insert(canonical).inserted {
+                        queue.append((child, childRel, depth + 1))
+                    }
                 }
             }
         }
@@ -682,7 +797,6 @@ final class SpiceWebDAVEngine {
             return
         }
 
-        // Best-effort update of Win32LastModifiedTime if Windows Explorer sent it
         if let bodyText = String(data: request.bodyData, encoding: .utf8),
            let modText = extractXMLTagValue(named: "Win32LastModifiedTime", from: bodyText),
            let parsedDate = Self.rfc1123Formatter.date(from: modText) {
@@ -728,8 +842,13 @@ final class SpiceWebDAVEngine {
             let children = (try? fm.contentsOfDirectory(atPath: url.path).filter { $0 != ".DS_Store" }.sorted()) ?? []
             var html = "<!doctype html><html><head><meta charset=\"utf-8\"><title>\(xmlEscape(relativePath))</title></head><body><h1>\(xmlEscape(relativePath))</h1><ul>"
             for name in children {
+                let childURL = url.appendingPathComponent(name)
+                var childIsDir: ObjCBool = false
+                let exists = fm.fileExists(atPath: childURL.path, isDirectory: &childIsDir)
+                guard exists else { continue }
                 let childRel = relativePath == "/" ? "/\(name)" : "\(relativePath)/\(name)"
-                html += "<li><a href=\"\(encodeHref(childRel, isDirectory: false))\">\(xmlEscape(name))</a></li>"
+                let label = childIsDir.boolValue ? "\(name)/" : name
+                html += "<li><a href=\"\(encodeHref(childRel, isDirectory: childIsDir.boolValue))\">\(xmlEscape(label))</a></li>"
             }
             html += "</ul></body></html>"
             let data = Data(html.utf8)
@@ -780,6 +899,26 @@ final class SpiceWebDAVEngine {
         }
 
         let contentLength: Int64 = fileSize == 0 ? 0 : (endOffset - startOffset + 1)
+
+        var readHandle: FileHandle?
+        if request.method == "GET" && contentLength > 0 {
+            guard let handle = try? FileHandle(forReadingFrom: url) else {
+                writeResponse(status: 403, reason: "Forbidden", headers: [:], body: Data(), keepAlive: request.keepAlive, sendBytes: sendBytes)
+                return
+            }
+            if startOffset > 0 {
+                do {
+                    try handle.seek(toOffset: UInt64(startOffset))
+                } catch {
+                    try? handle.close()
+                    writeResponse(status: 500, reason: "Internal Server Error", headers: [:], body: Data(), keepAlive: request.keepAlive, sendBytes: sendBytes)
+                    return
+                }
+            }
+            readHandle = handle
+        }
+        defer { try? readHandle?.close() }
+
         var headers: [String: String] = [
             "Content-Type": mimeType(for: url),
             "Content-Length": "\(contentLength)",
@@ -795,20 +934,18 @@ final class SpiceWebDAVEngine {
         let reason = isPartial ? "Partial Content" : "OK"
         writeHeadOnly(status: status, reason: reason, headers: headers, keepAlive: request.keepAlive, sendBytes: sendBytes)
 
-        if request.method == "HEAD" || contentLength == 0 {
-            return
-        }
-
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return }
-        defer { try? handle.close() }
-        if startOffset > 0 {
-            try? handle.seek(toOffset: UInt64(startOffset))
-        }
+        guard let handle = readHandle else { return }
         var remaining = contentLength
         let chunkSize = 65536
         while remaining > 0 {
             let toRead = Int(min(Int64(chunkSize), remaining))
-            guard let chunk = try? handle.read(upToCount: toRead), !chunk.isEmpty else { break }
+            guard let chunk = try? handle.read(upToCount: toRead), !chunk.isEmpty else {
+                // File shrank concurrently; pad remaining bytes with zeros to keep HTTP framing valid
+                let pad = Data(repeating: 0, count: toRead)
+                sendBytes(pad)
+                remaining -= Int64(pad.count)
+                continue
+            }
             sendBytes(chunk)
             remaining -= Int64(chunk.count)
         }
@@ -963,7 +1100,6 @@ final class SpiceWebDAVEngine {
             return
         }
 
-        // Refresh existing lock if If header has a token
         if let ifHeader = request.headers["if"],
            let existingToken = extractLockToken(from: ifHeader),
            var existing = locksByToken[existingToken] {

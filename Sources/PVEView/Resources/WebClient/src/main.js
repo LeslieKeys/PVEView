@@ -405,7 +405,7 @@ SpiceMainConn.prototype.send_agent_message_queue = function(message)
     }
 }
 
-SpiceMainConn.prototype.send_agent_message = function(type, message)
+SpiceMainConn.prototype.send_agent_message = function(type, message, xfer_task_id)
 {
     var agent_data = new Messages.SpiceMsgcMainAgentData(type, message);
     var sb = 0, maxsize = Constants.VD_AGENT_MAX_DATA_SIZE - Messages.SpiceMiniData.prototype.buffer_size();
@@ -418,6 +418,8 @@ SpiceMainConn.prototype.send_agent_message = function(type, message)
         mr.type = Constants.SPICE_MSGC_MAIN_AGENT_DATA;
         mr.size = eb - sb;
         mr.data = data.slice(sb, eb);
+        if (xfer_task_id !== undefined)
+            mr._xfer_task_id = xfer_task_id;
         this.send_agent_message_queue(mr);
         sb = eb;
     }
@@ -445,10 +447,29 @@ SpiceMainConn.prototype.file_xfer_start = function(file)
 
     task_id = this.file_xfer_task_id++;
     task = new SpiceFileXferTask(task_id, file);
+    task.oncancel = (id) => this.file_xfer_cancel(id);
     task.create_progressbar();
     this.file_xfer_tasks[task_id] = task;
     xfer_start = new Messages.VDAgentFileXferStartMessage(task_id, file.name, file.size);
-    this.send_agent_message(Constants.VD_AGENT_FILE_XFER_START, xfer_start);
+    this.send_agent_message(Constants.VD_AGENT_FILE_XFER_START, xfer_start, task_id);
+}
+
+SpiceMainConn.prototype.file_xfer_cancel = function(task_id)
+{
+    this.agent_msg_queue = this.agent_msg_queue.filter(function(mr) {
+        return mr._xfer_task_id !== task_id;
+    });
+    this.file_xfer_read_queue = this.file_xfer_read_queue.filter(function(task) {
+        return task.id !== task_id;
+    });
+    var task = this.file_xfer_tasks[task_id];
+    if (task)
+    {
+        task.cancelled = true;
+        var xfer_status = new Messages.VDAgentFileXferStatusMessage(task_id, Constants.VD_AGENT_FILE_XFER_STATUS_CANCELLED);
+        this.send_agent_message(Constants.VD_AGENT_FILE_XFER_STATUS, xfer_status);
+        delete this.file_xfer_tasks[task_id];
+    }
 }
 
 SpiceMainConn.prototype.handle_file_xfer_status = function(file_xfer_status)
@@ -516,10 +537,12 @@ SpiceMainConn.prototype.file_xfer_read = function(file_xfer_task, start_byte)
     reader = new FileReader();
     reader.onload = function(e)
     {
+        if (file_xfer_task.cancelled)
+            return;
         var xfer_data = new Messages.VDAgentFileXferDataMessage(file_xfer_task.id,
                                                        e.target.result.byteLength,
                                                        e.target.result);
-        _this.send_agent_message(Constants.VD_AGENT_FILE_XFER_DATA, xfer_data);
+        _this.send_agent_message(Constants.VD_AGENT_FILE_XFER_DATA, xfer_data, file_xfer_task.id);
         /* Only recurse while bytes remain.  The old code always recursed
            and relied on the start_byte > 0 guard above to terminate, which
            a zero-byte file never satisfies — it looped forever, burning an
