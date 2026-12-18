@@ -6,14 +6,14 @@
   <title>PVEView SPICE</title>
   <link rel="stylesheet" href="spice.css">
   <style>
-    html, body { height: 100%; margin: 0; background: #17191d; color: #eee; font: 13px -apple-system, BlinkMacSystemFont, sans-serif; overflow: hidden; }
+    html, body { height: 100%; margin: 0; background: #14161a; color: #f2f4f8; font: 13px -apple-system, BlinkMacSystemFont, sans-serif; overflow: hidden; }
     #spice-area { width: 100%; height: 100%; overflow: hidden; }
-    #spice-screen { width: 100%; height: 100%; min-height: 0 !important; background: #17191d; display: flex; justify-content: center; align-items: center; overflow: hidden; position: relative; }
+    #spice-screen { width: 100%; height: 100%; min-height: 0 !important; background: #14161a; display: flex; justify-content: center; align-items: center; overflow: hidden; position: relative; }
     #spice-screen canvas { display: block; border: 0; outline: none; flex: 0 0 auto; }
-    #message-div { display: none; position: fixed; z-index: 10; left: 12px; bottom: 54px; width: min(560px, calc(100vw - 24px)); height: min(260px, 34vh); overflow: auto; box-sizing: border-box; background: #17191df2; color: #eee; padding: 10px; border: 1px solid #ffffff30; border-radius: 8px; font-size: 11px; box-shadow: 0 8px 28px #0008; }
+    #message-div { display: none; position: fixed; z-index: 10; left: 14px; bottom: 14px; width: min(600px, calc(100vw - 28px)); height: min(260px, 36vh); overflow: auto; box-sizing: border-box; background: rgba(22, 24, 29, 0.94); -webkit-backdrop-filter: blur(14px); color: #e5e9f0; padding: 10px 12px; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 10px; font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5); }
     #message-div.open { display: block; }
-    #status { transition: opacity .2s ease; }
-    #status.ready { opacity: 0; pointer-events: none; }
+    #status { position: fixed; z-index: 5; top: 14px; left: 50%; transform: translateX(-50%); background: rgba(28, 31, 38, 0.88); -webkit-backdrop-filter: blur(12px); color: #f2f4f8; padding: 7px 14px; border-radius: 999px; border: 1px solid rgba(255, 255, 255, 0.12); font-size: 12px; font-weight: 500; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35); transition: opacity .22s ease, transform .22s ease; }
+    #status.ready { opacity: 0; transform: translate(-50%, -6px); pointer-events: none; }
   </style>
   <script type="module">
     import * as SpiceHtml5 from './src/main.js';
@@ -36,12 +36,21 @@
       }
     };
 
+    const postNative = (name, payload) => {
+      if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers[name]) {
+        window.webkit.messageHandlers[name].postMessage(payload);
+      }
+    };
+
     const notifyConnected = source => {
       if (notifiedConnected) return;
       notifiedConnected = true;
-      if (window.webkit && window.webkit.messageHandlers.pveviewConnected) {
-        window.webkit.messageHandlers.pveviewConnected.postMessage({ source, token: currentToken });
-      }
+      postNative('pveviewConnected', { source, token: currentToken });
+    };
+
+    const reportDisplaySize = canvas => {
+      if (!canvas || !canvas.width || !canvas.height) return;
+      postNative('pveviewDisplaySize', { width: canvas.width, height: canvas.height, token: currentToken });
     };
 
     const fitCanvas = () => {
@@ -104,6 +113,26 @@
       }
     };
 
+    window.sendCtrlAltDel = () => {
+      if (connection) {
+        SpiceHtml5.sendCtrlAltDel(connection);
+      }
+    };
+
+    window.refitDisplay = () => {
+      fitCanvas();
+      if (connection && connection.agent_connected) {
+        connection.last_requested_size = null;
+        SpiceHtml5.resize_helper(connection, true);
+      }
+    };
+
+    window.syncClipboardNow = () => {
+      if (connection && typeof connection.send_clipboard_grab === 'function') {
+        connection.send_clipboard_grab();
+      }
+    };
+
     window.retrySpice = () => {
       if (!lastConfig) return;
       teardownConnection();
@@ -119,7 +148,7 @@
       teardownConnection();
       currentToken = token;
       lastConfig = [uri, password, Boolean(webdavEnabled), Boolean(autoResize), Boolean(hidpiResize), token];
-      setStatus('正在连接…', false);
+      setStatus('正在连接 SPICE 服务器…', false);
 
       try {
         connection = new SpiceHtml5.SpiceMainConn({
@@ -131,9 +160,7 @@
           auto_resize: Boolean(autoResize),
           hidpi_resize: Boolean(hidpiResize),
           onwebdavstatus: info => {
-            if (window.webkit && window.webkit.messageHandlers.pveviewWebDAVStatus) {
-              window.webkit.messageHandlers.pveviewWebDAVStatus.postMessage({ ...info, token: currentToken });
-            }
+            postNative('pveviewWebDAVStatus', { ...info, token: currentToken });
           },
           ondisplayready: sc => {
             if (sc !== connection) return;
@@ -147,31 +174,32 @@
                 canvas.setAttribute('aria-label', 'SPICE 远程桌面画面');
                 canvas.focus();
                 canvas.addEventListener('mousedown', () => canvas.focus());
+                reportDisplaySize(canvas);
               }
               fitCanvas();
               if (sc.agent_connected && sc.auto_resize !== false) {
                 SpiceHtml5.resize_helper(sc, false);
               }
-              setStatus(`远程显示通道已连接 (${canvas?.width ?? '?'}×${canvas?.height ?? '?'})`, true);
+              setStatus(`远程显示已就绪 (${canvas?.width ?? '?'}×${canvas?.height ?? '?'})`, true);
             });
           },
           onagent: () => {
             if (!connection) return;
             window.spice_connection = connection;
-            connection.send_clipboard_grab();
             SpiceHtml5.resize_helper(connection, true);
-            setStatus('SPICE Agent 已连接', true);
           },
           onagentcaps: sc => {
             if (sc !== connection) return;
             SpiceHtml5.resize_helper(sc, true);
           },
           onerror: error => {
+            const msg = String(error?.message || error || '未知错误');
             teardownConnection();
-            setStatus(`SPICE 连接失败：${error}`, false);
+            setStatus(`SPICE 连接失败：${msg}`, false);
+            postNative('pveviewError', { message: msg, token: currentToken });
           },
           onsuccess: () => {
-            setStatus('SPICE 主连接已认证，正在初始化显示通道…', false);
+            setStatus('SPICE 已认证，正在初始化画面…', false);
           }
         });
         window.spice_connection = connection;
@@ -184,18 +212,21 @@
           const displayState = connection.display ? connection.display.state : '等待显示通道';
           const canvas = document.querySelector('#spice-screen canvas');
           if (canvas && connection.display && connection.display.state === 'ready') {
+            reportDisplaySize(canvas);
             setStatus(`显示通道就绪 ${canvas.width}×${canvas.height}`, true);
           } else if (connection.state === 'error') {
-            setStatus('SPICE 主连接失败；请查看下方错误信息', false);
+            setStatus('SPICE 主连接失败；请打开控制台查看详情', false);
           } else if (connection.state !== 'ready') {
             setStatus(`SPICE 握手阶段：${connection.state}`, false);
           } else if (displayState === 'error') {
-            setStatus('SPICE 显示通道失败；请查看下方错误信息', false);
+            setStatus('SPICE 显示通道失败；请打开控制台查看详情', false);
           }
         }, 1000);
       } catch (error) {
+        const msg = String(error?.message || error || '未知错误');
         teardownConnection();
-        setStatus(`连接失败：${error}`, false);
+        setStatus(`连接失败：${msg}`, false);
+        postNative('pveviewError', { message: msg, token: currentToken });
       }
     };
 
@@ -204,7 +235,7 @@
   </script>
 </head>
 <body>
-  <div id="status" role="status" aria-live="polite" style="position:fixed;z-index:5;top:8px;left:10px;background:#222b;padding:6px 9px;border-radius:5px">等待连接参数…</div>
+  <div id="status" role="status" aria-live="polite">等待连接参数…</div>
   <div id="message-div" class="spice-message" role="log" aria-label="SPICE 控制台"></div>
   <div id="spice-area"><div id="spice-screen" class="spice-screen"></div></div>
   <script>
